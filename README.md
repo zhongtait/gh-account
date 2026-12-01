@@ -212,6 +212,8 @@ Rewriting remote URLs (`gha use --update-remote` or `update_remote: true`) requi
 | `gha login <alias>` | Log in via Device Flow or `--token`/`--with-token` PAT; auto-resolves email & display name |
 | `gha clone <repo>` | Clone repository and inject credential helper (supports `-a`/`--account`, `-d`/`--dir`) |
 | `gha logout <alias>` | Remove stored local credential for an account |
+| `gha logout` | Remove only the active credential for `--hostname` (default `github.com`) |
+| `gha logout --all` | Remove every stored credential for `--hostname` |
 | `gha edit [alias]` | Edit account configuration in `$EDITOR` |
 | `gha remote` | View or update Git remote URLs |
 | `gha completion <shell>` | Generate shell completion script (`bash`, `zsh`, `fish`) |
@@ -287,6 +289,10 @@ gha clone https://github.com/OWNER/PRIVATE_REPO.git
 ```
 
 For delegated Git and GitHub CLI commands, put `-a` / `--account` **before** the delegated command: `gha git -a work commit -a`, or `gha gh -a work pr list -a octocat`. All arguments after the delegated command, including flag values and `--`, are passed through unchanged. The managed `gha clone` / `gha git clone` command still accepts account and directory flags after the repository argument.
+
+A `gh` found in `PATH` always takes precedence. When `gha` downloads its own copy, it installs the GitHub CLI release pinned in `internal/ghman/pinned.go` and verifies the archive against a SHA-256 compiled into `gha`. After a `gha` upgrade that pins a newer release, the managed binary is upgraded on next use. If that download fails, `gha` keeps using the existing binary and tries again after 24 hours; run `gha gh install` to retry immediately. Set `GHA_GH_VERSION=<x.y.z>` to install another release; that release is verified only against its own `checksums.txt`.
+
+Maintainers bump the pinned release with `make update-gh` (latest release) or `make update-gh GH_VERSION=2.97.0`, which runs `go run scripts/update-gh-pin.go`. The script requires every archive digest from the GitHub release API to match `checksums.txt`. Afterwards, compare `gh`'s top-level commands with `isKnownGHCommand` in `cmd/root.go` and run `make test`.
 
 `gha use` refreshes the HTTPS credential binding even when the profile prefers SSH, because existing remotes may still use HTTPS. SSH authentication continues to use SSH keys.
 

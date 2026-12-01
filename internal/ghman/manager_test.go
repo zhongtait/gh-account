@@ -15,7 +15,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// testUnpinnedVersion is a release gha never pins, so Install verifies it
+// against the release checksum file. Tests build pinned asset names from
+// defaultGHVersion instead of hard-coding it, because scripts/update-gh-pin.go
+// changes that version.
+const testUnpinnedVersion = "0.0.1"
 
 func createTestTarGz(binName string, content []byte) ([]byte, error) {
 	var buf bytes.Buffer
@@ -136,7 +143,7 @@ func TestInstallMacOSZipSuccess(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveReleaseAsset(w, r, "gh_2.96.1_macOS_arm64.zip", zipData)
+		serveReleaseAsset(w, r, "gh_"+testUnpinnedVersion+"_macOS_arm64.zip", zipData)
 	}))
 	defer server.Close()
 
@@ -146,7 +153,7 @@ func TestInstallMacOSZipSuccess(t *testing.T) {
 	m.BaseURL = server.URL
 	m.GOOS = "darwin"
 	m.GOARCH = "arm64"
-	m.Version = "v2.96.1"
+	m.Version = "v" + testUnpinnedVersion
 	m.LookPath = func(file string) (string, error) {
 		return "", errors.New("not found")
 	}
@@ -175,7 +182,7 @@ func TestInstallZipSuccess(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveReleaseAsset(w, r, "gh_2.96.1_windows_amd64.zip", zipData)
+		serveReleaseAsset(w, r, "gh_"+testUnpinnedVersion+"_windows_amd64.zip", zipData)
 	}))
 	defer server.Close()
 
@@ -185,7 +192,7 @@ func TestInstallZipSuccess(t *testing.T) {
 	m.BaseURL = server.URL
 	m.GOOS = "windows"
 	m.GOARCH = "amd64"
-	m.Version = "2.96.1"
+	m.Version = testUnpinnedVersion
 
 	path, err := m.Install(context.Background())
 	if err != nil {
@@ -228,7 +235,7 @@ func TestInstallArchiveMissingBinary(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveReleaseAsset(w, r, "gh_2.96.1_linux_amd64.tar.gz", tarData)
+		serveReleaseAsset(w, r, "gh_"+testUnpinnedVersion+"_linux_amd64.tar.gz", tarData)
 	}))
 	defer server.Close()
 
@@ -237,7 +244,7 @@ func TestInstallArchiveMissingBinary(t *testing.T) {
 	m.BaseURL = server.URL
 	m.GOOS = "linux"
 	m.GOARCH = "amd64"
-	m.Version = "2.96.1"
+	m.Version = testUnpinnedVersion
 
 	_, err = m.Install(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "not found in tar.gz archive") {
@@ -270,7 +277,7 @@ func TestEnsureGHWhenMissing(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveReleaseAsset(w, r, "gh_2.96.1_linux_amd64.tar.gz", tarData)
+		serveReleaseAsset(w, r, "gh_"+testUnpinnedVersion+"_linux_amd64.tar.gz", tarData)
 	}))
 	defer server.Close()
 
@@ -279,7 +286,7 @@ func TestEnsureGHWhenMissing(t *testing.T) {
 	m.BaseURL = server.URL
 	m.GOOS = "linux"
 	m.GOARCH = "amd64"
-	m.Version = "2.96.1"
+	m.Version = testUnpinnedVersion
 	m.LookPath = func(file string) (string, error) {
 		return "", errors.New("not found")
 	}
@@ -290,6 +297,138 @@ func TestEnsureGHWhenMissing(t *testing.T) {
 	}
 	if path != m.ManagedPath() {
 		t.Fatalf("expected %s, got %s", m.ManagedPath(), path)
+	}
+	if !m.managedVersionCurrent() {
+		t.Fatal("install did not record the managed version")
+	}
+}
+
+func TestEnsureGHUpgradesOutdatedManagedBinary(t *testing.T) {
+	newContent := []byte("#!/bin/sh\necho new\n")
+	tarData, err := createTestTarGz("gh", newContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		serveReleaseAsset(w, r, "gh_"+testUnpinnedVersion+"_linux_amd64.tar.gz", tarData)
+	}))
+	defer server.Close()
+
+	tmpDir := t.TempDir()
+	out := new(bytes.Buffer)
+	m := NewManager(tmpDir, out, out)
+	m.BaseURL = server.URL
+	m.GOOS = "linux"
+	m.GOARCH = "amd64"
+	m.Version = testUnpinnedVersion
+	m.LookPath = func(file string) (string, error) { return "", errors.New("not found") }
+
+	// A managed binary without a version marker predates version tracking.
+	if err := os.MkdirAll(filepath.Join(tmpDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ManagedPath(), []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A failure record older than the retry interval no longer blocks upgrades.
+	if err := os.WriteFile(m.upgradeFailurePath(), []byte(testUnpinnedVersion+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().Add(-upgradeRetryInterval - time.Minute)
+	if err := os.Chtimes(m.upgradeFailurePath(), expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	path, err := m.EnsureGH(context.Background())
+	if err != nil || path != m.ManagedPath() {
+		t.Fatalf("EnsureGH = %q, %v", path, err)
+	}
+	if data, _ := os.ReadFile(path); !bytes.Equal(data, newContent) {
+		t.Fatalf("managed binary was not upgraded: %q", data)
+	}
+	if !strings.Contains(out.String(), "updating managed copy to official v"+testUnpinnedVersion) {
+		t.Fatalf("upgrade progress message = %q", out.String())
+	}
+	if _, err := os.Stat(m.upgradeFailurePath()); !os.IsNotExist(err) {
+		t.Fatalf("successful upgrade kept the failure record: %v", err)
+	}
+
+	// A current managed binary is used without downloading again.
+	requests = 0
+	if _, err := m.EnsureGH(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 0 {
+		t.Fatalf("current managed binary triggered %d downloads", requests)
+	}
+}
+
+func TestEnsureGHKeepsOutdatedBinaryWhenUpgradeFails(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	tmpDir := t.TempDir()
+	out := new(bytes.Buffer)
+	m := NewManager(tmpDir, out, out)
+	m.BaseURL = server.URL
+	m.GOOS = "linux"
+	m.GOARCH = "amd64"
+	m.Version = testUnpinnedVersion
+	m.LookPath = func(file string) (string, error) { return "", errors.New("not found") }
+	if err := os.MkdirAll(filepath.Join(tmpDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ManagedPath(), []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.versionMarkerPath(), []byte("2.90.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ensureOld := func(label string) {
+		t.Helper()
+		path, err := m.EnsureGH(context.Background())
+		if err != nil || path != m.ManagedPath() {
+			t.Fatalf("%s: EnsureGH = %q, %v", label, path, err)
+		}
+	}
+	ensureOld("first attempt")
+	if requests != 1 || !strings.Contains(out.String(), "could not upgrade managed GitHub CLI") {
+		t.Fatalf("first attempt: requests=%d output=%q", requests, out.String())
+	}
+	if data, err := os.ReadFile(m.upgradeFailurePath()); err != nil || strings.TrimSpace(string(data)) != testUnpinnedVersion {
+		t.Fatalf("failure record = %q, %v", data, err)
+	}
+
+	// Within the retry interval the old binary is used without another
+	// download or warning, so an offline machine is not slowed down.
+	requests = 0
+	out.Reset()
+	ensureOld("recent failure")
+	if requests != 0 || out.Len() != 0 {
+		t.Fatalf("retried within the retry interval: requests=%d output=%q", requests, out.String())
+	}
+
+	// A failure recorded for another target version, or with a modification
+	// time in the future, does not block the upgrade.
+	if err := os.WriteFile(m.upgradeFailurePath(), []byte("2.90.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ensureOld("other version")
+	if requests != 1 {
+		t.Fatalf("failure for another version blocked the upgrade: requests=%d", requests)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(m.upgradeFailurePath(), future, future); err != nil {
+		t.Fatal(err)
+	}
+	ensureOld("future record")
+	if requests != 2 {
+		t.Fatalf("future failure record blocked the upgrade: requests=%d", requests)
 	}
 }
 
@@ -343,19 +482,20 @@ func TestVersionEnvOverride(t *testing.T) {
 }
 
 func TestPinnedChecksumsCoverSupportedTargets(t *testing.T) {
-	for _, tc := range []struct{ os, arch, asset string }{
-		{"darwin", "amd64", "gh_2.96.0_macOS_amd64.zip"},
-		{"darwin", "arm64", "gh_2.96.0_macOS_arm64.zip"},
-		{"linux", "amd64", "gh_2.96.0_linux_amd64.tar.gz"},
-		{"linux", "arm64", "gh_2.96.0_linux_arm64.tar.gz"},
-		{"linux", "386", "gh_2.96.0_linux_386.tar.gz"},
-		{"linux", "arm", "gh_2.96.0_linux_armv6.tar.gz"},
-		{"windows", "amd64", "gh_2.96.0_windows_amd64.zip"},
-		{"windows", "arm64", "gh_2.96.0_windows_arm64.zip"},
-		{"windows", "386", "gh_2.96.0_windows_386.zip"},
+	for _, tc := range []struct{ os, arch, target string }{
+		{"darwin", "amd64", "macOS_amd64.zip"},
+		{"darwin", "arm64", "macOS_arm64.zip"},
+		{"linux", "amd64", "linux_amd64.tar.gz"},
+		{"linux", "arm64", "linux_arm64.tar.gz"},
+		{"linux", "386", "linux_386.tar.gz"},
+		{"linux", "arm", "linux_armv6.tar.gz"},
+		{"windows", "amd64", "windows_amd64.zip"},
+		{"windows", "arm64", "windows_arm64.zip"},
+		{"windows", "386", "windows_386.zip"},
 	} {
-		if _, ok := pinnedChecksums[tc.asset]; !ok {
-			t.Errorf("no pinned checksum for %s/%s (asset %s)", tc.os, tc.arch, tc.asset)
+		asset := "gh_" + defaultGHVersion + "_" + tc.target
+		if _, ok := pinnedChecksums[asset]; !ok {
+			t.Errorf("no pinned checksum for %s/%s (asset %s)", tc.os, tc.arch, asset)
 		}
 	}
 }
@@ -407,7 +547,7 @@ func TestInstallRejectsTamperedMirrorEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveReleaseAsset(w, r, "gh_2.96.0_linux_amd64.tar.gz", tampered)
+		serveReleaseAsset(w, r, "gh_"+defaultGHVersion+"_linux_amd64.tar.gz", tampered)
 	}))
 	defer server.Close()
 
@@ -424,7 +564,7 @@ func TestInstallRejectsTamperedMirrorEndToEnd(t *testing.T) {
 }
 
 func TestInstallRejectsContentThatDoesNotMatchPinnedChecksum(t *testing.T) {
-	const asset = "gh_2.96.0_linux_amd64.tar.gz"
+	asset := "gh_" + defaultGHVersion + "_linux_amd64.tar.gz"
 	tarData, err := createTestTarGz("gh", []byte("#!/bin/sh\necho tampered\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -445,7 +585,7 @@ func TestInstallRejectsContentThatDoesNotMatchPinnedChecksum(t *testing.T) {
 	}
 
 	m.BaseURL = ""
-	m.Version = "2.96.0"
+	m.Version = defaultGHVersion
 	if pinned, err := m.verifyPinnedChecksum(asset, tarData); err == nil || !strings.Contains(err.Error(), "pinned") || pinned {
 		t.Fatalf("tampered content accepted: pinned=%v err=%v", pinned, err)
 	}
@@ -475,7 +615,7 @@ func TestInstallRejectsContentThatDoesNotMatchPinnedChecksum(t *testing.T) {
 
 	// A non-default version has no compiled digest; Install must fall back to
 	// the release checksum file.
-	m.Version = "2.50.0"
+	m.Version = testUnpinnedVersion
 	if pinned, err := m.verifyPinnedChecksum(asset, tarData); err != nil || pinned {
 		t.Fatalf("non-default version: pinned=%v err=%v", pinned, err)
 	}

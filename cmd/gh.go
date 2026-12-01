@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/zhongtait/gh-account/internal/config"
 	"github.com/zhongtait/gh-account/internal/ghman"
-	"github.com/zhongtait/gh-account/internal/terminal"
 )
 
 var (
@@ -33,7 +32,9 @@ func ghManager() *ghman.Manager {
 			configDir = dir
 		}
 	}
-	m := ghNewManager(configDir, deps.Stdout, deps.Stderr)
+	// Progress messages go to stderr so they never mix with the stdout of the
+	// gh command being run (for example "gha api /user | jq").
+	m := ghNewManager(configDir, deps.Stderr, deps.Stderr)
 	m.LookPath = ghLookPath
 	return m
 }
@@ -54,7 +55,7 @@ func runSystemGH(ctx context.Context, binary string, stdin io.Reader, stdout, st
 	if len(extraEnv) > 0 {
 		command.Env = append(os.Environ(), extraEnv...)
 	}
-	return command.Run()
+	return delegatedExitError(command.Run())
 }
 
 func newGHCmd() *cobra.Command {
@@ -79,13 +80,8 @@ func newGHCmd() *cobra.Command {
 			if len(ghArgs) > 0 {
 				switch ghArgs[0] {
 				case "install":
-					m := ghManager()
-					installedPath, err := m.Install(commandContext(cmd))
-					if err != nil {
-						return err
-					}
-					terminal.Success(deps.Stdout, "GitHub CLI installed to %s", installedPath)
-					return nil
+					_, err := ghManager().Install(commandContext(cmd))
+					return err
 				case "path":
 					m := ghManager()
 					path, isManaged, err := m.FindGH()

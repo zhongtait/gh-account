@@ -216,6 +216,12 @@ func TestSwitchAndLogoutBranches(t *testing.T) {
 	if err := c.SwitchUserAtHost(ctx, "three", "HTTPS://GHE.EXAMPLE/"); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.Logout(ctx, "", "github.com"); err == nil {
+		t.Fatal("logout without login removed a credential although the active one is on another host")
+	}
+	if err := c.SwitchUserAtHost(ctx, "two", "github.com"); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Logout(ctx, "", "github.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -223,9 +229,34 @@ func TestSwitchAndLogoutBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Active != credentialKey("ghe.example", "three") || len(updated.Credentials) != 1 {
-		t.Fatalf("unexpected auth: %+v", updated)
+	if updated.Active != "" || len(updated.Credentials) != 2 {
+		t.Fatalf("logout without login should remove only the active credential: %+v", updated)
 	}
+	if _, ok := updated.Credentials[credentialKey("github.com", "one")]; !ok {
+		t.Fatal("inactive credential on the same host was removed")
+	}
+	if removed, err := c.LogoutAll(ctx, "github.com"); err != nil || removed != 1 {
+		t.Fatalf("LogoutAll = %d, %v", removed, err)
+	}
+	updated, err = store.LoadAuth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Credentials) != 1 {
+		t.Fatalf("unexpected auth after LogoutAll: %+v", updated)
+	}
+	if _, err := c.LogoutAll(ctx, "github.com"); err == nil {
+		t.Fatal("LogoutAll succeeded without credentials")
+	}
+	if err := c.Logout(ctx, "", "github.com"); err == nil || !strings.Contains(err.Error(), "no active") {
+		t.Fatalf("logout without active credential: %v", err)
+	}
+	writeMalformedAuth(t, store)
+	if _, err := c.LogoutAll(ctx, "github.com"); err == nil {
+		t.Fatal("LogoutAll accepted malformed auth")
+	}
+	store = config.NewStore(t.TempDir())
+	c = NewOAuthClient(store, io.Discard, "id")
 	if err := c.Logout(ctx, "missing", "github.com"); err == nil {
 		t.Fatal("missing logout accepted")
 	}

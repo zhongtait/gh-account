@@ -169,7 +169,7 @@ func (c *NativeClient) GetRemoteURL(ctx context.Context, name string) (string, e
 	if err != nil {
 		return "", fmt.Errorf("load git config: %w", err)
 	}
-	key := "remote." + strings.ToLower(strings.TrimSpace(name)) + ".url"
+	key := "remote." + strings.TrimSpace(name) + ".url"
 	values := file.getAll(key)
 	if file.hasConditionalIncludes() {
 		values, err = c.configValuesWithGit(ctx, ScopeLocal, key)
@@ -203,7 +203,7 @@ func (c *NativeClient) SetRemoteURL(ctx context.Context, name, remoteURL string)
 	if err := c.updateConfig(ScopeLocal, func(file *gitConfig) {
 		// Reset after all includes: prepending the new URL changes fetches but
 		// leaves every inherited URL as an additional implicit push target.
-		file.setMultiAfterIncludes("remote."+strings.ToLower(name)+".url", []string{"", strings.TrimSpace(remoteURL)})
+		file.setMultiAfterIncludes("remote."+name+".url", []string{"", strings.TrimSpace(remoteURL)})
 	}); err != nil {
 		return fmt.Errorf("save git config: %w", err)
 	}
@@ -312,10 +312,18 @@ func (c *NativeClient) configPath(scope Scope) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("get home directory: %w", err)
 		}
-		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-			return filepath.Join(xdg, "git", "config"), nil
+		// Match git config --global: write ~/.gitconfig unless it is missing
+		// and the XDG file exists. Git reads ~/.gitconfig after the XDG file,
+		// so choosing XDG while ~/.gitconfig exists would be overridden.
+		homeConfig := filepath.Join(home, ".gitconfig")
+		if _, err := gitStat(homeConfig); err == nil {
+			return homeConfig, nil
 		}
-		return filepath.Join(home, ".gitconfig"), nil
+		xdgConfig := xdgGlobalConfigPath(home)
+		if _, err := gitStat(xdgConfig); err == nil {
+			return xdgConfig, nil
+		}
+		return homeConfig, nil
 	default:
 		return "", fmt.Errorf("unsupported git scope %q", scope)
 	}
@@ -342,7 +350,51 @@ func (c *NativeClient) loadConfigResolved(scope Scope) (gitConfig, error) {
 	if err != nil {
 		return gitConfig{}, fmt.Errorf("get config path: %w", err)
 	}
-	return readGitConfigResolved(path, 0)
+	resolved, err := readGitConfigResolved(path, 0)
+	if err != nil || scope != ScopeGlobal {
+		return resolved, err
+	}
+	// Git reads the XDG file before ~/.gitconfig, so values that exist only
+	// in the XDG file still apply when writes go to ~/.gitconfig.
+	xdgPath, ok := c.globalXDGReadPath(path)
+	if !ok {
+		return resolved, nil
+	}
+	xdg, err := readGitConfigResolved(xdgPath, 0)
+	if err != nil {
+		return gitConfig{}, err
+	}
+	return gitConfig{lines: append(xdg.lines, resolved.lines...)}, nil
+}
+
+// globalXDGReadPath returns the XDG global config when Git would read it in
+// addition to the selected write path.
+func (c *NativeClient) globalXDGReadPath(writePath string) (string, bool) {
+	if strings.TrimSpace(os.Getenv("GIT_CONFIG_GLOBAL")) != "" {
+		return "", false
+	}
+	home, err := gitUserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	xdgPath := xdgGlobalConfigPath(home)
+	if xdgPath == writePath {
+		return "", false
+	}
+	if _, err := gitStat(xdgPath); err != nil {
+		return "", false
+	}
+	return xdgPath, true
+}
+
+// xdgGlobalConfigPath returns $XDG_CONFIG_HOME/git/config, defaulting
+// XDG_CONFIG_HOME to ~/.config as Git does.
+func xdgGlobalConfigPath(home string) string {
+	xdgHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
+	if xdgHome == "" {
+		xdgHome = filepath.Join(home, ".config")
+	}
+	return filepath.Join(xdgHome, "git", "config")
 }
 
 // configValuesWithGit asks Git to resolve a key when the selected config tree
@@ -411,7 +463,14 @@ func (c *NativeClient) updateConfig(scope Scope, update func(*gitConfig)) error 
 	if err != nil {
 		return fmt.Errorf("create git config lock %s: %w", lockPath, err)
 	}
-	defer gitRemove(lockPath)
+	// Remove the lock only when this call fails. After a successful rename the
+	// lock path is free, and another Git process may already own a new lock.
+	committed := false
+	defer func() {
+		if !committed {
+			gitRemove(lockPath)
+		}
+	}()
 	perm := os.FileMode(0o644)
 	if info, statErr := gitStat(path); statErr == nil {
 		perm = info.Mode().Perm()
@@ -452,6 +511,7 @@ func (c *NativeClient) updateConfig(scope Scope, update func(*gitConfig)) error 
 	if err := gitRename(lockPath, path); err != nil {
 		return fmt.Errorf("replace git config %s: %w", path, err)
 	}
+	committed = true
 	return nil
 }
 
@@ -582,7 +642,7 @@ func (f gitConfig) getAll(wanted string) []string {
 		if match == nil || strings.HasPrefix(strings.TrimSpace(line), "#") || strings.HasPrefix(strings.TrimSpace(line), ";") {
 			continue
 		}
-		if section+"."+strings.ToLower(match[1]) == strings.ToLower(wanted) {
+		if section+"."+strings.ToLower(match[1]) == canonicalKey(wanted) {
 			values = append(values, unquoteGitValue(match[2]))
 		}
 	}
@@ -601,7 +661,7 @@ func (f gitConfig) get(wanted string) string {
 		if match == nil || strings.HasPrefix(strings.TrimSpace(line), "#") || strings.HasPrefix(strings.TrimSpace(line), ";") {
 			continue
 		}
-		if section+"."+strings.ToLower(match[1]) == strings.ToLower(wanted) {
+		if section+"."+strings.ToLower(match[1]) == canonicalKey(wanted) {
 			value = unquoteGitValue(match[2])
 		}
 	}
@@ -620,7 +680,7 @@ func (f *gitConfig) set(wanted, value string) {
 			continue
 		}
 		match := keyPattern.FindStringSubmatch(strings.TrimSpace(line))
-		if match != nil && currentSection+"."+strings.ToLower(match[1]) == strings.ToLower(wanted) {
+		if match != nil && currentSection+"."+strings.ToLower(match[1]) == canonicalKey(wanted) {
 			last = index
 		}
 	}
@@ -709,7 +769,7 @@ func (f *gitConfig) lastKeyIndex(wanted string) int {
 			continue
 		}
 		match := keyPattern.FindStringSubmatch(strings.TrimSpace(line))
-		if match != nil && section+"."+strings.ToLower(match[1]) == strings.ToLower(wanted) {
+		if match != nil && section+"."+strings.ToLower(match[1]) == canonicalKey(wanted) {
 			last = index
 		}
 	}
@@ -726,7 +786,7 @@ func (f *gitConfig) keyIndices(wanted string) []int {
 			continue
 		}
 		match := keyPattern.FindStringSubmatch(strings.TrimSpace(line))
-		if match != nil && section+"."+strings.ToLower(match[1]) == strings.ToLower(wanted) {
+		if match != nil && section+"."+strings.ToLower(match[1]) == canonicalKey(wanted) {
 			indices = append(indices, index)
 		}
 	}
@@ -783,7 +843,7 @@ func (f *gitConfig) setMulti(wanted string, values []string) {
 			currentSection = canonicalSection(match[1])
 		}
 		match := keyPattern.FindStringSubmatch(strings.TrimSpace(line))
-		if match != nil && currentSection+"."+strings.ToLower(match[1]) == strings.ToLower(wanted) {
+		if match != nil && currentSection+"."+strings.ToLower(match[1]) == canonicalKey(wanted) {
 			continue
 		}
 		filtered = append(filtered, line)
@@ -795,7 +855,7 @@ func (f *gitConfig) setMulti(wanted string, values []string) {
 		formatted = append(formatted, key+" = "+quoteGitValue(value))
 	}
 
-	targetSection := canonicalSection(section)
+	targetSection := canonicalDottedSection(section)
 	sectionStart := -1
 	sectionEnd := len(f.lines)
 	currentSection = ""
@@ -861,37 +921,104 @@ func (f *gitConfig) removeAll(wanted string) {
 	f.lines = dropEmptySections(filtered)
 }
 
+// canonicalSection converts a section header body into dotted form. Section
+// names are case-insensitive in Git, but quoted subsection names such as the
+// remote in [remote "Upstream"] are case-sensitive and keep their case. The
+// deprecated [section.subsection] form is case-insensitive throughout.
 func canonicalSection(section string) string {
 	section = strings.TrimSpace(section)
-	if quote := strings.Index(section, `"`); quote >= 0 {
-		section = strings.TrimSpace(section[:quote]) + "." + strings.Trim(section[quote:], `"`)
+	quote := strings.Index(section, `"`)
+	if quote < 0 {
+		return strings.ToLower(section)
 	}
-	return strings.ToLower(strings.TrimSpace(section))
+	name := strings.ToLower(strings.TrimSpace(section[:quote]))
+	subsection := strings.TrimSpace(section[quote:])
+	subsection = strings.TrimSuffix(strings.TrimPrefix(subsection, `"`), `"`)
+	subsection = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(subsection)
+	return name + "." + subsection
+}
+
+// canonicalDottedSection lowercases the section name of a dotted section such
+// as "remote.Upstream" and preserves the subsection.
+func canonicalDottedSection(section string) string {
+	name, subsection, found := strings.Cut(section, ".")
+	if !found {
+		return strings.ToLower(section)
+	}
+	return strings.ToLower(name) + "." + subsection
+}
+
+// canonicalKey lowercases the section and variable names of a dotted key such
+// as "remote.Upstream.url" and preserves the case-sensitive subsection.
+func canonicalKey(key string) string {
+	last := strings.LastIndex(key, ".")
+	if last < 0 {
+		return strings.ToLower(key)
+	}
+	return canonicalDottedSection(key[:last]) + strings.ToLower(key[last:])
 }
 
 func formatSection(section string) string {
 	parts := strings.SplitN(section, ".", 2)
 	if len(parts) == 2 {
-		return parts[0] + ` "` + parts[1] + `"`
+		return parts[0] + ` "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(parts[1]) + `"`
 	}
 	return section
 }
 
+// gitValueEscaper applies the escapes Git recognizes inside config values.
+// Git interprets backslashes and double quotes in unquoted values too, so they
+// must always be escaped, not only when the value is quoted.
+var gitValueEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
+
 func quoteGitValue(value string) string {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.ContainsAny(value, "#;\t\n\r") {
-		return `"` + strings.ReplaceAll(strings.ReplaceAll(value, `\`, `\\`), `"`, `\"`) + `"`
+	escaped := gitValueEscaper.Replace(value)
+	if value == "" || strings.ContainsAny(value, "#;\r") {
+		return `"` + escaped + `"`
 	}
-	return value
+	return escaped
 }
 
+// unquoteGitValue decodes a raw config value the way Git does: double quotes
+// toggle quoting, backslash escapes are decoded, an unquoted # or ; starts a
+// comment, and whitespace outside quotes at either end is dropped.
 func unquoteGitValue(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
-		value = strings.TrimSuffix(strings.TrimPrefix(value, `"`), `"`)
-		value = strings.ReplaceAll(strings.ReplaceAll(value, `\"`, `"`), `\\`, `\`)
+	value = strings.TrimLeft(value, " \t")
+	var result strings.Builder
+	pendingSpace := ""
+	inQuote := false
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case !inQuote && (c == '#' || c == ';'):
+			return result.String()
+		case !inQuote && (c == ' ' || c == '\t'):
+			pendingSpace += string(c)
+			continue
+		}
+		result.WriteString(pendingSpace)
+		pendingSpace = ""
+		switch {
+		case c == '"':
+			inQuote = !inQuote
+		case c == '\\' && i+1 < len(value):
+			i++
+			switch value[i] {
+			case 'n':
+				result.WriteByte('\n')
+			case 't':
+				result.WriteByte('\t')
+			case 'b':
+				result.WriteByte('\b')
+			default:
+				result.WriteByte(value[i])
+			}
+		default:
+			result.WriteByte(c)
+		}
 	}
-	return value
+	return result.String()
 }
 
 // ParseScope converts a CLI scope string into a Scope value.

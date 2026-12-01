@@ -101,9 +101,43 @@ func TestNativeClientValidationAndConfigPaths(t *testing.T) {
 		t.Fatalf("global configPath = %q, %v", path, err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", "")
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
-	if path, err := client.configPath(ScopeGlobal); err != nil || path != filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "git", "config") {
+	home := t.TempDir()
+	originalHome := gitUserHomeDir
+	gitUserHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { gitUserHomeDir = originalHome })
+	xdgHome := filepath.Join(t.TempDir(), "xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdgHome)
+	homeConfig := filepath.Join(home, ".gitconfig")
+	xdgConfig := filepath.Join(xdgHome, "git", "config")
+	// Neither file exists: Git creates ~/.gitconfig.
+	if path, err := client.configPath(ScopeGlobal); err != nil || path != homeConfig {
+		t.Fatalf("global configPath without files = %q, %v", path, err)
+	}
+	// Only the XDG file exists: Git writes it.
+	if err := os.MkdirAll(filepath.Dir(xdgConfig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(xdgConfig, []byte("[user]\n\tname = XDG\n\temail = xdg@example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := client.configPath(ScopeGlobal); err != nil || path != xdgConfig {
 		t.Fatalf("XDG global configPath = %q, %v", path, err)
+	}
+	// Both exist: Git writes ~/.gitconfig and reads XDG values before it.
+	if err := os.WriteFile(homeConfig, []byte("[user]\n\tname = Home\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := client.configPath(ScopeGlobal); err != nil || path != homeConfig {
+		t.Fatalf("global configPath with both files = %q, %v", path, err)
+	}
+	identity, err := client.GetIdentity(ctx, ScopeGlobal)
+	if err != nil || identity.Name != "Home" || identity.Email != "xdg@example.com" {
+		t.Fatalf("global identity = %+v, %v", identity, err)
+	}
+	// XDG_CONFIG_HOME defaults to ~/.config.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if got := xdgGlobalConfigPath(home); got != filepath.Join(home, ".config", "git", "config") {
+		t.Fatalf("default XDG path = %q", got)
 	}
 	if scope, err := ParseScope("", ScopeGlobal); err != nil || scope != ScopeGlobal {
 		t.Fatalf("ParseScope fallback = %q, %v", scope, err)

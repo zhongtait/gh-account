@@ -3,7 +3,9 @@ VERSION?=dev
 GO?=go
 DIST?=dist
 
-.PHONY: all build test lint fmt tidy clean release run
+GH_VERSION?=latest
+
+.PHONY: all build test lint fmt tidy clean release run update-gh
 
 all: test build
 
@@ -37,3 +39,7 @@ clean:
 
 release:
 	./scripts/build-release.sh $(VERSION)
+
+# Regenerate internal/ghman/pinned.go for a gh release (default: latest).
+update-gh:
+	$(GO) run scripts/update-gh-pin.go $(GH_VERSION)

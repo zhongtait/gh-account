@@ -87,6 +87,9 @@ func ExecuteContextArgs(ctx context.Context, args []string) error {
 	return gitCmd.RunE(gitCmd, args)
 }
 
+// isKnownGHCommand lists gh top-level commands that are routed to gh instead
+// of git. It matches the gh release pinned by ghman.defaultGHVersion; update
+// both together. Commands missing here still work via "gha gh <command>".
 func isKnownGHCommand(name string) bool {
 	switch name {
 	case "pr", "issue", "issues", "api", "run", "gist", "release", "search", "workflow", "codespace",

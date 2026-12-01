@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/zhongtait/gh-account/internal/config"
+	"github.com/zhongtait/gh-account/internal/utils"
 )
 
 var (
@@ -116,13 +117,7 @@ func credentialHelperCommand(store *config.Store, account config.Account) string
 }
 
 func credentialAccountKey(account config.Account) string {
-	hostname := strings.TrimSpace(account.Hostname)
-	if hostname == "" {
-		hostname = "github.com"
-	}
-	hostname = strings.TrimPrefix(strings.TrimPrefix(hostname, "https://"), "http://")
-	hostname = strings.TrimSuffix(hostname, "/")
-	return hostname + "|" + strings.TrimSpace(account.Login)
+	return utils.NormalizeHostname(account.Hostname) + "|" + strings.TrimSpace(account.Login)
 }
 
 func shellQuote(value string) string {

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -153,8 +154,14 @@ func TestGHCmdInstallAndPath(t *testing.T) {
 		m.BaseURL = "http://127.0.0.1:1" // Will fail download gracefully
 		return m
 	}
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+	deps.Stdout, deps.Stderr = stdout, stderr
 	if err := ghCmd.RunE(ghCmd, []string{"install"}); err == nil {
 		t.Fatal("expected install network error")
+	}
+	// Progress must not reach stdout, where it would mix with gh output.
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "downloading official") {
+		t.Fatalf("install progress: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }
 

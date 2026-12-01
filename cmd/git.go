@@ -19,7 +19,7 @@ func runSystemGit(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 	command.Stdin = stdin
 	command.Stdout = stdout
 	command.Stderr = stderr
-	return command.Run()
+	return delegatedExitError(command.Run())
 }
 
 func newGitCmd() *cobra.Command {

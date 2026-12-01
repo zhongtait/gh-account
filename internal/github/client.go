@@ -90,6 +90,11 @@ type CredentialChecker interface {
 	HasCredential(ctx context.Context, login string, hostname string) (bool, error)
 }
 
+// LogoutAllClient removes every stored credential for a GitHub host.
+type LogoutAllClient interface {
+	LogoutAll(ctx context.Context, hostname string) (int, error)
+}
+
 // ClientIDClient allows the command layer to configure the public OAuth App
 // client ID interactively without depending on the concrete client type.
 type ClientIDClient interface {
@@ -351,10 +356,12 @@ func (c *OAuthClient) Login(ctx context.Context, hostname string, gitProtocol st
 func (c *OAuthClient) Logout(ctx context.Context, login string, hostname string) error {
 	hostname = normalizeHostname(hostname)
 	login = strings.TrimSpace(login)
-	var removed bool
-	err := c.Store.UpdateAuth(func(auth *config.AuthFile) error {
+	return c.Store.UpdateAuth(func(auth *config.AuthFile) error {
 		for key, credential := range auth.Credentials {
 			if !strings.EqualFold(normalizeHostname(credential.Hostname), hostname) {
+				continue
+			}
+			if login == "" && key != auth.Active {
 				continue
 			}
 			if login != "" && !strings.EqualFold(credential.Login, login) {
@@ -364,33 +371,56 @@ func (c *OAuthClient) Logout(ctx context.Context, login string, hostname string)
 			if auth.Active == key {
 				auth.Active = ""
 			}
-			removed = true
-			if login != "" {
-				break
-			}
+			return nil
 		}
-		if !removed {
+		if login == "" {
+			return fmt.Errorf("no active OAuth credential found for %s", hostname)
+		}
+		return fmt.Errorf("no stored OAuth credential found for %s", hostname)
+	})
+}
+
+// LogoutAll removes every stored credential for the requested host and
+// returns the number removed.
+func (c *OAuthClient) LogoutAll(ctx context.Context, hostname string) (int, error) {
+	hostname = normalizeHostname(hostname)
+	removed := 0
+	err := c.Store.UpdateAuth(func(auth *config.AuthFile) error {
+		for key, credential := range auth.Credentials {
+			if !strings.EqualFold(normalizeHostname(credential.Hostname), hostname) {
+				continue
+			}
+			delete(auth.Credentials, key)
+			if auth.Active == key {
+				auth.Active = ""
+			}
+			removed++
+		}
+		if removed == 0 {
 			return fmt.Errorf("no stored OAuth credential found for %s", hostname)
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return removed, nil
 }
 
-func (c *OAuthClient) getUser(ctx context.Context, credential config.Credential) (userResponse, error) {
-	request, err := newRequestWithContext(ctx, http.MethodGet, apiURL(credential.Hostname, "/user"), nil)
+// getAPI performs an authenticated GET against the GitHub REST API for
+// hostname. It returns the body of a 2xx response together with the response
+// headers, and an error describing any other status.
+func (c *OAuthClient) getAPI(ctx context.Context, hostname, token, path string) ([]byte, http.Header, error) {
+	request, err := newRequestWithContext(ctx, http.MethodGet, apiURL(hostname, path), nil)
 	if err != nil {
-		return userResponse{}, fmt.Errorf("create request: %w", err)
+		return nil, nil, fmt.Errorf("create request: %w", err)
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	request.Header.Set("Authorization", "Bearer "+credential.AccessToken)
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := c.httpClient().Do(request)
 	if err != nil {
-		return userResponse{}, fmt.Errorf("execute request: %w", err)
+		return nil, nil, fmt.Errorf("execute request: %w", err)
 	}
 	defer func() {
 		io.Copy(io.Discard, response.Body)
@@ -398,10 +428,18 @@ func (c *OAuthClient) getUser(ctx context.Context, credential config.Credential)
 	}()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
-		return userResponse{}, fmt.Errorf("read response body: %w", err)
+		return nil, nil, fmt.Errorf("read response body: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return userResponse{}, fmt.Errorf("GitHub returned HTTP %d: %s", response.StatusCode, responseMessage(body))
+		return nil, nil, fmt.Errorf("GitHub returned HTTP %d: %s", response.StatusCode, responseMessage(body))
+	}
+	return body, response.Header, nil
+}
+
+func (c *OAuthClient) getUser(ctx context.Context, credential config.Credential) (userResponse, error) {
+	body, _, err := c.getAPI(ctx, credential.Hostname, credential.AccessToken, "/user")
+	if err != nil {
+		return userResponse{}, err
 	}
 	var user userResponse
 	if err := json.Unmarshal(body, &user); err != nil {
@@ -420,27 +458,9 @@ type userEmailResponse struct {
 }
 
 func (c *OAuthClient) getPrimaryEmail(ctx context.Context, credential config.Credential) (string, error) {
-	request, err := newRequestWithContext(ctx, http.MethodGet, apiURL(credential.Hostname, "/user/emails"), nil)
+	body, _, err := c.getAPI(ctx, credential.Hostname, credential.AccessToken, "/user/emails")
 	if err != nil {
-		return "", fmt.Errorf("create request: %w", err)
-	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	request.Header.Set("Authorization", "Bearer "+credential.AccessToken)
-	response, err := c.httpClient().Do(request)
-	if err != nil {
-		return "", fmt.Errorf("execute request: %w", err)
-	}
-	defer func() {
-		io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-	}()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return "", fmt.Errorf("read response body: %w", err)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("GitHub returned HTTP %d: %s", response.StatusCode, responseMessage(body))
+		return "", err
 	}
 	var emails []userEmailResponse
 	if err := json.Unmarshal(body, &emails); err != nil {
@@ -541,34 +561,15 @@ func (c *OAuthClient) LoginWithToken(ctx context.Context, hostname string, token
 
 // InspectToken queries token scopes and metadata from GitHub.
 func (c *OAuthClient) InspectToken(ctx context.Context, hostname, token string) (TokenInfo, error) {
-	hostname = normalizeHostname(hostname)
-	request, err := newRequestWithContext(ctx, http.MethodGet, apiURL(hostname, "/user"), nil)
+	body, header, err := c.getAPI(ctx, normalizeHostname(hostname), token, "/user")
 	if err != nil {
-		return TokenInfo{}, fmt.Errorf("create request: %w", err)
-	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := c.httpClient().Do(request)
-	if err != nil {
-		return TokenInfo{}, fmt.Errorf("execute request: %w", err)
-	}
-	defer func() {
-		io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-	}()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return TokenInfo{}, fmt.Errorf("read response body: %w", err)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return TokenInfo{}, fmt.Errorf("GitHub returned HTTP %d: %s", response.StatusCode, responseMessage(body))
+		return TokenInfo{}, err
 	}
 	var user userResponse
 	_ = json.Unmarshal(body, &user)
 
 	var scopes []string
-	if scopeHeader := response.Header.Get("X-OAuth-Scopes"); scopeHeader != "" {
+	if scopeHeader := header.Get("X-OAuth-Scopes"); scopeHeader != "" {
 		for _, s := range strings.Split(scopeHeader, ",") {
 			if trimmed := strings.TrimSpace(s); trimmed != "" {
 				scopes = append(scopes, trimmed)

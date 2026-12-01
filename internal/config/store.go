@@ -633,16 +633,5 @@ func normalizeProtocol(protocol string) string {
 }
 
 func normalizeHostname(hostname string) string {
-	hostname = strings.TrimSpace(hostname)
-	lower := strings.ToLower(hostname)
-	if strings.HasPrefix(lower, "https://") {
-		hostname = hostname[len("https://"):]
-	} else if strings.HasPrefix(lower, "http://") {
-		hostname = hostname[len("http://"):]
-	}
-	hostname = strings.TrimSuffix(hostname, "/")
-	if hostname == "" {
-		return "github.com"
-	}
-	return hostname
+	return utils.NormalizeHostname(hostname)
 }

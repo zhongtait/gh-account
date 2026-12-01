@@ -28,9 +28,12 @@ To prevent credential contamination, 403 Forbidden errors, and account mismatch:
    - ✅ **Required**: Use `gha run list`, `gha run view <id> --log`, `gha release view <tag>`, etc.
 4. **Use Universal Passthrough `gha gh <subcommand>` when needed**:
    - Any GitHub CLI command can be executed transparently with `gha gh <subcommand> [args...]` (or directly via top-level commands like `gha pr`, `gha run`, `gha api`, `gha auth`, `gha release`).
+   - Delegated git and gh commands return their own exit code, so check it as you would for bare `git`/`gh` (for example, `gha run watch <id> --exit-status` exits non-zero when the run fails).
 5. **Multi-Account Context Isolation**:
-   - `gha` automatically detects the account matching the current repository's `origin` remote.
-   - For one-off account overrides, use `-a / --account <alias>` (e.g. `gha -a work pr list`).
+   - Without `-a`, GitHub CLI commands (`gha pr`, `gha api`, `gha gh ...`) run as the **active** gha account, and Git commands (`gha git ...`, `gha push`, `gha commit`) use the identity and credential helper from Git config. Run `gha current` to see both before working in a repository.
+   - `gha auto` selects the configured account whose login equals the `origin` owner, makes it active, and syncs the Git identity. Organization-owned repositories usually match no login, so `gha auto` then falls back to a directory binding in `config.yaml`; without one, run `gha use <alias>`, which does the same for an explicit account. If nothing matches or the account has no local credential, `gha auto` prompts interactively; ask the user instead of answering the prompt.
+   - For a one-off override, put `-a / --account <alias>` **before** the delegated command: `gha -a work pr list`, `gha git -a work push`. Everything after the delegated command is passed to git/gh unchanged: `gha pr list -a work` filters pull requests by assignee `work`, and `gha commit -a work` runs `git commit -a work`.
+   - Apart from `gha git`, `gha gh`, and `gha clone` (which also accepts `-a <alias>` after the repository), gha's own commands do not accept `-a`. Commands that act on one account take its alias as an argument instead, such as `gha token work`.
 
 ---
 
@@ -91,7 +94,7 @@ To prevent credential contamination, 403 Forbidden errors, and account mismatch:
 | **Clone Repo** | `git clone https://...` | `gha clone owner/repo` | Shorthand syntax + configures credentials |
 | **Open in Browser** | `gh browse` | `gha open` | Opens repo (supports `--pr`, `--issues`, `--actions`) |
 | **Universal Passthrough** | `gh <any-command>` | `gha gh <any-command> [args...]` | Transparent execution with credentials |
-| **One-Off Account Override** | - | `gha -a <alias> <command>` | Run any command using a specific profile |
+| **One-Off Account Override** | - | `gha -a <alias> <git-or-gh-command>` | `-a` goes before the delegated command; gha's own commands take the alias as an argument (`gha token work`) |
 
 ---
 

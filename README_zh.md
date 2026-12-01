@@ -231,6 +231,8 @@ directories:
 | `gha login <alias>` | 登录并保存账号配置（支持 Device Flow 浏览器授权或 `--token`/`--with-token` PAT 直接登录；自动获取真实姓名与邮箱） |
 | `gha clone <repo>` | 克隆仓库并自动注入本地凭据配置（支持 `-a`/`--account` 指定账号，`-d`/`--dir` 指定目录，或 `use <alias>` 语法） |
 | `gha logout <alias>` | 删除本地保存的指定 OAuth credential |
+| `gha logout` | 只删除 `--hostname`（默认 `github.com`）当前激活的 credential |
+| `gha logout --all` | 删除 `--hostname` 下保存的全部 credential |
 | `gha edit [alias]` | 用 `$EDITOR` 编辑账号配置 |
 | `gha remote` | 查看或处理 remote |
 | `gha completion <shell>` | 生成补全脚本 |
@@ -306,6 +308,10 @@ gha clone https://github.com/OWNER/PRIVATE_REPO.git
 ```
 
 透传 Git 和 GitHub CLI 命令时，账号参数 `-a` / `--account` 必须放在**被代理的命令之前**，例如 `gha git -a work commit -a` 或 `gha gh -a work pr list -a octocat`。命令之后的参数、参数值和 `--` 分隔符均原样传递。由 gha 管理的 `gha clone` / `gha git clone` 仍支持在仓库参数之后指定账号和目录。
+
+`PATH` 中已有的 `gh` 始终优先使用。由 `gha` 自行下载时，安装的是 `internal/ghman/pinned.go` 中固定的 GitHub CLI 版本，并用编译进 `gha` 的 SHA-256 校验压缩包。升级到固定了更新 gh 版本的 `gha` 后，托管的 gh 会在下次使用时自动升级。下载失败时继续使用旧版本，24 小时后再自动重试；执行 `gha gh install` 可以立即重试。设置 `GHA_GH_VERSION=<x.y.z>` 可以安装其他版本，此时只用该版本自带的 `checksums.txt` 校验。
+
+维护者通过 `make update-gh`（最新版本）或 `make update-gh GH_VERSION=2.97.0` 更新固定版本，它会执行 `go run scripts/update-gh-pin.go`。脚本要求 GitHub Release API 给出的每个压缩包摘要都与 `checksums.txt` 一致。更新后对照 `gh` 的顶层命令检查 `cmd/root.go` 中的 `isKnownGHCommand`，再执行 `make test`。
 
 `gha clone` 需要系统中存在 `git` 可执行文件。HTTPS 克隆时，程序只在 Git
 进程中注入当前账号的 credential helper，不会把 access token 写入 remote URL；

@@ -34,7 +34,7 @@ func TestReadCredentialRequestAndResponse(t *testing.T) {
 
 func TestCredentialKeyAndShellQuote(t *testing.T) {
 	account := config.Account{Hostname: "https://GHE.example/", Login: "Work User"}
-	if got := credentialAccountKey(account); got != "GHE.example|Work User" {
+	if got := credentialAccountKey(account); got != "ghe.example|Work User" {
 		t.Fatalf("credentialAccountKey = %q", got)
 	}
 	if got := shellQuote("a'b"); got != `'a'"'"'b'` {

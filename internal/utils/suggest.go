@@ -29,30 +29,34 @@ func SuggestCandidate(input string, candidates []string) string {
 }
 
 func levenshteinDistance(s, t string) int {
-	d := make([][]int, len(s)+1)
-	for i := range d {
-		d[i] = make([]int, len(t)+1)
-		d[i][0] = i
+	left, right := []rune(s), []rune(t)
+	if len(left) > len(right) {
+		left, right = right, left
 	}
-	for j := range d[0] {
-		d[0][j] = j
+
+	previous := make([]int, len(left)+1)
+	current := make([]int, len(left)+1)
+	for i := range previous {
+		previous[i] = i
 	}
-	for i := 1; i <= len(s); i++ {
-		for j := 1; j <= len(t); j++ {
+	for i, rightRune := range right {
+		current[0] = i + 1
+		for j, leftRune := range left {
 			cost := 0
-			if s[i-1] != t[j-1] {
+			if leftRune != rightRune {
 				cost = 1
 			}
-			d[i][j] = min(
-				d[i-1][j]+1,
+			current[j+1] = min(
+				previous[j+1]+1,
 				min(
-					d[i][j-1]+1,
-					d[i-1][j-1]+cost,
+					current[j]+1,
+					previous[j]+cost,
 				),
 			)
 		}
+		previous, current = current, previous
 	}
-	return d[len(s)][len(t)]
+	return previous[len(left)]
 }
 
 func min(a, b int) int {

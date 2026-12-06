@@ -566,7 +566,12 @@ func (c *OAuthClient) InspectToken(ctx context.Context, hostname, token string) 
 		return TokenInfo{}, err
 	}
 	var user userResponse
-	_ = json.Unmarshal(body, &user)
+	if err := json.Unmarshal(body, &user); err != nil {
+		return TokenInfo{}, fmt.Errorf("parse response: %w", err)
+	}
+	if strings.TrimSpace(user.Login) == "" {
+		return TokenInfo{}, errors.New("GitHub returned an empty login")
+	}
 
 	var scopes []string
 	if scopeHeader := header.Get("X-OAuth-Scopes"); scopeHeader != "" {

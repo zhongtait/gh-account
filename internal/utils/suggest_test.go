@@ -33,3 +33,18 @@ func TestSuggestCandidate(t *testing.T) {
 		t.Fatalf("expected empty for nil candidates, got: %s", got)
 	}
 }
+
+func TestSuggestCandidateUsesUnicodeCharacters(t *testing.T) {
+	if got := SuggestCandidate("工做", []string{"工作", "测试"}); got != "工作" {
+		t.Fatalf("expected Unicode suggestion 工作, got %q", got)
+	}
+}
+
+func TestLevenshteinDistanceUsesRollingRows(t *testing.T) {
+	if got := levenshteinDistance("kitten", "sitting"); got != 3 {
+		t.Fatalf("distance = %d, want 3", got)
+	}
+	if got := levenshteinDistance("工作", "工做"); got != 1 {
+		t.Fatalf("Unicode distance = %d, want 1", got)
+	}
+}

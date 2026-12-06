@@ -623,6 +623,14 @@ func TestProfileAndTokenInspection(t *testing.T) {
 	if info.Login != "octocat" || len(info.Scopes) != 3 || info.Scopes[1] != "workflow" {
 		t.Fatalf("unexpected token info: %+v", info)
 	}
+	c.HTTP = &http.Client{Transport: &fakeTransport{responses: []string{"{"}}}
+	if _, err := c.InspectToken(ctx, "github.com", "ghp_mock_token_123"); err == nil || !strings.Contains(err.Error(), "parse response") {
+		t.Fatalf("malformed token response error = %v", err)
+	}
+	c.HTTP = &http.Client{Transport: &fakeTransport{responses: []string{`{"login":""}`}}}
+	if _, err := c.InspectToken(ctx, "github.com", "ghp_mock_token_123"); err == nil || !strings.Contains(err.Error(), "empty login") {
+		t.Fatalf("empty token login error = %v", err)
+	}
 
 	// 6. LoginWithToken validation error
 	if _, err := c.LoginWithToken(ctx, "github.com", "   "); err == nil {

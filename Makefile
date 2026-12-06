@@ -11,8 +11,12 @@ all: test build
 
 build:
 	@if [ "$(GOOS)" = "windows" ]; then \
-		echo "Building for Windows with version info..."; \
-		cd cmd/gha && goversioninfo -o resource.syso; \
+		if command -v goversioninfo >/dev/null 2>&1; then \
+			echo "Building for Windows with version info..."; \
+			cd cmd/gha && goversioninfo -o resource.syso; \
+		else \
+			echo "goversioninfo not found; building Windows binary without embedded version info"; \
+		fi; \
 	fi
 	$(GO) build -ldflags "-X github.com/zhongtait/gh-account/cmd.version=$(VERSION)" -o bin/$(APP) ./cmd/gha
 	@if [ "$(GOOS)" = "windows" ]; then \

@@ -12,7 +12,7 @@ func NormalizeHostname(hostname string) string {
 	} else if strings.HasPrefix(lower, "http://") {
 		hostname = hostname[len("http://"):]
 	}
-	hostname = strings.TrimSuffix(hostname, "/")
+	hostname = strings.TrimRight(hostname, "/")
 	if hostname == "" {
 		return "github.com"
 	}

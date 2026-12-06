@@ -7,7 +7,9 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"github.com/zhongtait/gh-account/internal/config"
 	"github.com/zhongtait/gh-account/internal/terminal"
+	"github.com/zhongtait/gh-account/internal/utils"
 )
 
 func newListCmd() *cobra.Command {
@@ -28,6 +30,12 @@ func newListCmd() *cobra.Command {
 				return nil
 			}
 
+			// Load and decrypt auth.yaml once. Calling Store.GetCredential for
+			// every account would reread and decrypt the complete credential file
+			// for each row in the table.
+			auth, authErr := deps.Store.LoadAuth()
+			credentialKeys := loadedCredentialKeys(auth)
+
 			activeLogin, activeHostname, _ := currentGitHubIdentity(commandContext(cmd))
 
 			aliases := make([]string, 0, len(file.Accounts))
@@ -44,13 +52,30 @@ func newListCmd() *cobra.Command {
 				if activeLogin != "" && sameGitHubAccount(activeLogin, activeHostname, account.Login, account.Hostname) {
 					active = "*"
 				}
-				auth := "no token"
-				if cred, found, err := deps.Store.GetCredential(account.Hostname, account.Login); err == nil && found && strings.TrimSpace(cred.AccessToken) != "" {
-					auth = "logged in"
+				authStatus := "no token"
+				if authErr == nil {
+					if _, found := credentialKeys[credentialIdentityKey(account.Login, account.Hostname)]; found {
+						authStatus = "logged in"
+					}
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", alias, account.Login, account.Email, account.Protocol, auth, active)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", alias, account.Login, account.Email, account.Protocol, authStatus, active)
 			}
 			return w.Flush()
 		},
 	}
+}
+
+func loadedCredentialKeys(auth config.AuthFile) map[string]struct{} {
+	keys := make(map[string]struct{}, len(auth.Credentials))
+	for _, credential := range auth.Credentials {
+		if strings.TrimSpace(credential.AccessToken) == "" {
+			continue
+		}
+		keys[credentialIdentityKey(credential.Login, credential.Hostname)] = struct{}{}
+	}
+	return keys
+}
+
+func credentialIdentityKey(login, hostname string) string {
+	return strings.ToLower(strings.TrimSpace(login)) + "\x00" + utils.NormalizeHostname(hostname)
 }

@@ -11,9 +11,70 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/zhongtait/gh-account/internal/config"
+	"github.com/zhongtait/gh-account/internal/git"
 	"github.com/zhongtait/gh-account/internal/remote"
 	"github.com/zhongtait/gh-account/internal/utils"
 )
+
+func TestSSHCloneUsesConfiguredAccountWithoutOAuth(t *testing.T) {
+	for _, repository := range []string{"git@github.com:alice/repo.git", "ssh://git@github.com/alice/repo.git", "alice/repo"} {
+		t.Run(repository, func(t *testing.T) {
+			store, _, gh, _ := commandSetup(t)
+			addAliceWithProtocol(t, store, "ssh")
+			gh.login = ""
+			gh.hasCredential = false
+			gh.credentialErr = errors.New("OAuth credential checks must be skipped for SSH")
+			originalClone, originalLogin := cloneGit, cloneLogin
+			t.Cleanup(func() { cloneGit, cloneLogin = originalClone, originalLogin })
+			cloneLogin = func(*cobra.Command, remote.Info) (string, error) {
+				t.Fatal("SSH clone started OAuth login")
+				return "", nil
+			}
+			destination := filepath.Join(t.TempDir(), "repo")
+			cloneCalled := false
+			cloneGit = func(_ context.Context, url, helper string, _, _ io.Writer) error {
+				cloneCalled = true
+				if helper != "" {
+					t.Fatalf("SSH clone received credential helper %q", helper)
+				}
+				if repository == "alice/repo" && url != "git@github.com:alice/repo.git" {
+					t.Fatalf("shorthand clone URL = %q", url)
+				}
+				if err := os.MkdirAll(filepath.Join(destination, ".git"), 0o755); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(destination, ".git", "config"), nil, 0o600)
+			}
+			for _, accountArgs := range [][]string{nil, {"--account", "alice"}} {
+				cloneCalled = false
+				args := append([]string{repository, "--dir", destination}, accountArgs...)
+				if err := runCommand(t, newCloneCmd(), args...); err != nil {
+					t.Fatal(err)
+				}
+				if !cloneCalled {
+					t.Fatal("SSH clone was not executed")
+				}
+			}
+			identity, err := git.NewNativeClient(destination).GetIdentity(context.Background(), git.ScopeLocal)
+			if err != nil || identity != (git.Identity{Name: "Alice", Email: "alice@example.com"}) {
+				t.Fatalf("cloned identity = %+v, %v", identity, err)
+			}
+		})
+	}
+}
+
+func TestHTTPSCloneRequiresOAuthWithSSHProfile(t *testing.T) {
+	store, _, gh, _ := commandSetup(t)
+	addAliceWithProtocol(t, store, "ssh")
+	gh.hasCredential = false
+	info, err := remote.Parse("https://github.com/alice/repo.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := selectCloneAccount(context.Background(), newCloneCmd(), info, "alice", true); err == nil || !strings.Contains(err.Error(), "cannot clone") {
+		t.Fatalf("HTTPS clone credential error = %v", err)
+	}
+}
 
 func TestSelectCloneAccountVariants(t *testing.T) {
 	ctx := context.Background()
@@ -62,7 +123,7 @@ func TestSelectCloneAccountVariants(t *testing.T) {
 		t.Fatalf("active=%q %v", alias, err)
 	}
 	gh.login = "nobody"
-	if _, _, err := selectCloneAccount(ctx, newCloneCmd(), info, "", false); err == nil || !strings.Contains(err.Error(), "multiple logged-in") {
+	if _, _, err := selectCloneAccount(ctx, newCloneCmd(), info, "", false); err == nil || !strings.Contains(err.Error(), "multiple accounts") {
 		t.Fatal(err)
 	}
 	if err := store.RemoveAccount("bob"); err != nil {

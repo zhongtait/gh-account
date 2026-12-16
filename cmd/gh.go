@@ -158,9 +158,15 @@ func newGHCmd() *cobra.Command {
 					if strings.TrimSpace(hostname) == "" {
 						hostname = "github.com"
 					}
+					tokenVar, tokenAliasVar := "GH_TOKEN", "GITHUB_TOKEN"
+					// GitHub CLI uses separate token variables for Enterprise
+					// Server. Enterprise Cloud hosts under ghe.com use GH_TOKEN.
+					if hostname != "github.com" && !strings.HasSuffix(hostname, ".ghe.com") {
+						tokenVar, tokenAliasVar = "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"
+					}
 					extraEnv = []string{
-						"GH_TOKEN=" + token,
-						"GITHUB_TOKEN=" + token,
+						tokenVar + "=" + token,
+						tokenAliasVar + "=" + token,
 						"GH_HOST=" + hostname,
 					}
 				} else if foundAccount && accountAlias != "" {

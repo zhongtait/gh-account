@@ -57,19 +57,6 @@ func newUseCmd() *cobra.Command {
 				return err
 			}
 
-			var switchErr error
-			if hostClient, ok := deps.GitHub.(github.HostClient); ok {
-				switchErr = hostClient.SwitchUserAtHost(ctx, account.Login, account.Hostname)
-			} else {
-				switchErr = deps.GitHub.SwitchUser(ctx, account.Login)
-			}
-			if switchErr != nil {
-				terminal.Warn(deps.Stdout, "OAuth account switch failed: %v", switchErr)
-				terminal.Info(deps.Stdout, "Continuing with git identity sync for %s", alias)
-			} else {
-				terminal.Success(deps.Stdout, "Switched GitHub account to %s", account.Login)
-			}
-
 			if scope == git.ScopeLocal {
 				isRepo, err := deps.Git.IsRepo(ctx)
 				if err != nil {
@@ -84,21 +71,44 @@ func newUseCmd() *cobra.Command {
 			// every existing remote. Refresh the HTTP(S) binding even for SSH
 			// profiles so HTTPS remotes cannot keep using the previous account.
 			// Git does not consult this helper for SSH authentication.
+			identity := git.Identity{Name: account.GitName, Email: account.Email}
 			credentialConfigured := false
-			if credentialClient, ok := deps.Git.(git.CredentialClient); ok {
-				if err := credentialClient.SetCredentialHelper(ctx, scope, credentialHelperCommand(deps.Store, account), credentialAccountKey(account)); err != nil {
-					return fmt.Errorf("configure Git credential helper: %w", err)
+			if accountClient, ok := deps.Git.(git.AccountConfigClient); ok {
+				if err := accountClient.SetAccountConfig(ctx, scope, identity, credentialHelperCommand(deps.Store, account), credentialAccountKey(account)); err != nil {
+					return fmt.Errorf("configure Git account: %w", err)
 				}
 				credentialConfigured = true
 			} else {
-				terminal.Warn(deps.Stdout, "Git credential helper integration is unavailable")
-			}
-			if credentialConfigured {
-				terminal.Success(deps.Stdout, "Configured Git credentials for %s", account.Login)
+				if credentialClient, ok := deps.Git.(git.CredentialClient); ok {
+					if err := credentialClient.SetCredentialHelper(ctx, scope, credentialHelperCommand(deps.Store, account), credentialAccountKey(account)); err != nil {
+						return fmt.Errorf("configure Git credential helper: %w", err)
+					}
+					credentialConfigured = true
+				} else {
+					terminal.Warn(deps.Stdout, "Git credential helper integration is unavailable")
+				}
+				if err := deps.Git.SetIdentity(ctx, scope, identity); err != nil {
+					return err
+				}
 			}
 
-			if err := deps.Git.SetIdentity(ctx, scope, git.Identity{Name: account.GitName, Email: account.Email}); err != nil {
-				return err
+			// Persist the active OAuth account only after required Git writes
+			// succeed. A repository or config error must not switch later gh calls.
+			var switchErr error
+			if hostClient, ok := deps.GitHub.(github.HostClient); ok {
+				switchErr = hostClient.SwitchUserAtHost(ctx, account.Login, account.Hostname)
+			} else {
+				switchErr = deps.GitHub.SwitchUser(ctx, account.Login)
+			}
+			if switchErr != nil {
+				terminal.Warn(deps.Stdout, "OAuth account switch failed: %v", switchErr)
+				terminal.Info(deps.Stdout, "Git identity synced for %s", alias)
+			} else {
+				terminal.Success(deps.Stdout, "Switched GitHub account to %s", account.Login)
+			}
+
+			if credentialConfigured {
+				terminal.Success(deps.Stdout, "Configured Git credentials for %s", account.Login)
 			}
 			terminal.Success(deps.Stdout, "Updated git identity (%s): %s <%s>", scope, account.GitName, account.Email)
 

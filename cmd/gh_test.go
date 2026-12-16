@@ -41,6 +41,60 @@ func TestGHPassthroughPreservesNativeAccountLikeFlags(t *testing.T) {
 	}
 }
 
+func TestGHInjectsCredentialsForTargetHost(t *testing.T) {
+	originalEnsure, originalExec := ghEnsure, ghExec
+	t.Cleanup(func() { ghEnsure, ghExec = originalEnsure, originalExec })
+	ghEnsure = func(context.Context) (string, error) { return "gh", nil }
+	for _, tc := range []struct {
+		hostname string
+		tokenVar string
+		aliasVar string
+	}{
+		{"github.com", "GH_TOKEN", "GITHUB_TOKEN"},
+		{"ACME.GHE.COM", "GH_TOKEN", "GITHUB_TOKEN"},
+		{"ghe.example", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"},
+		{"ghe.example:8443", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"},
+		{"acme.ghe.com.example", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"},
+	} {
+		t.Run(tc.hostname, func(t *testing.T) {
+			store, _, _, _ := commandSetup(t)
+			if err := store.UpsertAccount("work", config.Account{Login: "work", Hostname: tc.hostname, GitName: "Work", Email: "work@example.com"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SaveAuth(config.AuthFile{
+				Active: "active",
+				Credentials: map[string]config.Credential{
+					"active": {Hostname: tc.hostname, Login: "work", AccessToken: "selected-token"},
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var injected map[string]string
+			ghExec = func(_ context.Context, _ string, _ io.Reader, _, _ io.Writer, env []string, args ...string) error {
+				injected = map[string]string{}
+				for _, entry := range env {
+					key, value, _ := strings.Cut(entry, "=")
+					injected[key] = value
+				}
+				if !reflect.DeepEqual(args, []string{"api", "/user"}) {
+					t.Errorf("forwarded args = %q", args)
+				}
+				return nil
+			}
+			for _, args := range [][]string{{"gh", "api", "/user"}, {"gh", "--account", "work", "api", "/user"}} {
+				injected = nil
+				if err := ExecuteArgs(append([]string{"--config-dir", store.Dir}, args...)); err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]string{tc.tokenVar: "selected-token", tc.aliasVar: "selected-token", "GH_HOST": strings.ToLower(tc.hostname)}
+				if !reflect.DeepEqual(injected, want) {
+					t.Errorf("%v injected %v, want %v", args, injected, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRunSystemGH(t *testing.T) {
 	_ = runSystemGH(context.Background(), "gh", strings.NewReader(""), io.Discard, io.Discard, []string{"FOO=BAR"}, "--version")
 	_ = runSystemGH(context.Background(), "", strings.NewReader(""), io.Discard, io.Discard, nil, "--version")

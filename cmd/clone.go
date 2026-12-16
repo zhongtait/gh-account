@@ -92,11 +92,9 @@ func newCloneCmd() *cobra.Command {
 				return err
 			}
 
+			info = cloneRemoteForAccount(info, account)
 			repoURL := args[0]
 			if !strings.Contains(args[0], "://") && !strings.Contains(args[0], ":") {
-				if account.Protocol != "" {
-					info.Protocol = account.Protocol
-				}
 				if built, err := remote.Build(info); err == nil {
 					repoURL = built
 				}
@@ -114,10 +112,8 @@ func newCloneCmd() *cobra.Command {
 					return err
 				}
 				alias = loginAlias
+				info = cloneRemoteForAccount(info, account)
 				if !strings.Contains(args[0], "://") && !strings.Contains(args[0], ":") {
-					if account.Protocol != "" {
-						info.Protocol = account.Protocol
-					}
 					if built, err := remote.Build(info); err == nil {
 						repoURL = built
 					}
@@ -164,7 +160,8 @@ func selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Inf
 		if !ok {
 			return "", config.Account{}, fmt.Errorf("account %q not found", preferredAlias)
 		}
-		if !sameGitHubAccount(info.Owner, info.Host, account.Login, account.Hostname) && strings.EqualFold(info.Protocol, "https") {
+		accountRemote := cloneRemoteForAccount(info, account)
+		if !sameGitHubAccount(info.Owner, info.Host, account.Login, account.Hostname) && strings.EqualFold(accountRemote.Protocol, "https") {
 			checker, ok := deps.GitHub.(github.CredentialChecker)
 			if !ok {
 				return "", config.Account{}, errors.New("GitHub credential checking is unavailable")
@@ -177,7 +174,7 @@ func selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Inf
 				return "", config.Account{}, fmt.Errorf("account %q is not logged in; run gha login %s", preferredAlias, preferredAlias)
 			}
 		}
-		if strings.EqualFold(info.Protocol, "https") || strings.EqualFold(info.Protocol, "http") {
+		if isHTTPRemote(accountRemote) {
 			if err := requireAccountCredential(ctx, account); err != nil {
 				return "", config.Account{}, fmt.Errorf("account %q cannot clone this repository: %w", preferredAlias, err)
 			}
@@ -197,18 +194,17 @@ func selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Inf
 		if !sameHost(info.Host, account.Hostname) {
 			continue
 		}
+		if isHTTPRemote(cloneRemoteForAccount(info, account)) && hasChecker && !hasCredential(ctx, checker, account) {
+			continue
+		}
 		if strings.EqualFold(info.Owner, account.Login) {
-			if !hasChecker || hasCredential(ctx, checker, account) {
-				return accountAlias, account, nil
-			}
+			return accountAlias, account, nil
 		}
-		if !hasChecker || hasCredential(ctx, checker, account) {
-			candidates = append(candidates, struct {
-				alias   string
-				account config.Account
-			}{accountAlias, account})
-		}
-		if activeAlias == "" && sameGitHubAccount(activeLogin, activeHost, account.Login, account.Hostname) && (!hasChecker || hasCredential(ctx, checker, account)) {
+		candidates = append(candidates, struct {
+			alias   string
+			account config.Account
+		}{accountAlias, account})
+		if activeAlias == "" && sameGitHubAccount(activeLogin, activeHost, account.Login, account.Hostname) {
 			activeAlias = accountAlias
 			activeAccount = account
 		}
@@ -220,7 +216,7 @@ func selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Inf
 		return candidates[0].alias, candidates[0].account, nil
 	}
 	if len(candidates) > 1 {
-		return "", config.Account{}, fmt.Errorf("multiple logged-in accounts match host %s; use: gha clone %s use <account>", info.Host, info.Raw)
+		return "", config.Account{}, fmt.Errorf("multiple accounts match host %s; use: gha clone %s use <account>", info.Host, info.Raw)
 	}
 
 	loginAlias, loginErr := cloneLogin(cmd, info)
@@ -231,12 +227,21 @@ func selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Inf
 	if err != nil {
 		return "", config.Account{}, err
 	}
-	if strings.EqualFold(info.Protocol, "https") || strings.EqualFold(info.Protocol, "http") {
+	if isHTTPRemote(cloneRemoteForAccount(info, account)) {
 		if err := requireAccountCredential(ctx, account); err != nil {
 			return "", config.Account{}, err
 		}
 	}
 	return loginAlias, account, nil
+}
+
+// Shorthand repositories use the account's preferred transport. Explicit URLs
+// keep their own protocol, including HTTPS URLs used with an SSH profile.
+func cloneRemoteForAccount(info remote.Info, account config.Account) remote.Info {
+	if info.Raw != "" && !strings.Contains(info.Raw, ":") && account.Protocol != "" {
+		info.Protocol = account.Protocol
+	}
+	return info
 }
 
 func runLoginForClone(cmd *cobra.Command, info remote.Info) (string, error) {

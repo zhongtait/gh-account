@@ -69,6 +69,11 @@ type CredentialClient interface {
 	SetCredentialHelper(ctx context.Context, scope Scope, command, accountKey string) error
 }
 
+// AccountConfigClient writes a Git identity and its credential binding together.
+type AccountConfigClient interface {
+	SetAccountConfig(ctx context.Context, scope Scope, identity Identity, command, accountKey string) error
+}
+
 // NativeClient implements the subset of Git repository/config operations
 // required by gha. It reads and writes ordinary config files directly, and
 // invokes Git to resolve conditional includes and check URL reset support.
@@ -147,12 +152,25 @@ func (c *NativeClient) SetCredentialHelper(ctx context.Context, scope Scope, com
 		return errors.New("credential account key is required")
 	}
 	if err := c.updateConfig(scope, func(file *gitConfig) {
-		// The empty helper must come after includes in this config scope so it
-		// also resets helpers contributed by an included file. Append both keys
-		// after every include so a later include cannot override the account.
-		file.setMultiAfterIncludes("credential.helper", []string{"", strings.TrimSpace(command)})
-		file.removeAll("gha.account-key")
-		file.appendSection("gha", "account-key = "+quoteGitValue(strings.TrimSpace(accountKey)))
+		file.setCredentialHelper(command, accountKey)
+	}); err != nil {
+		return fmt.Errorf("save git config: %w", err)
+	}
+	return nil
+}
+
+// SetAccountConfig commits the identity and credential helper under one Git
+// config lock so a failed write cannot leave them bound to different accounts.
+func (c *NativeClient) SetAccountConfig(ctx context.Context, scope Scope, identity Identity, command, accountKey string) error {
+	if strings.TrimSpace(command) == "" {
+		return errors.New("credential helper command is required")
+	}
+	if strings.TrimSpace(accountKey) == "" {
+		return errors.New("credential account key is required")
+	}
+	if err := c.updateConfig(scope, func(file *gitConfig) {
+		file.setIdentity(identity)
+		file.setCredentialHelper(command, accountKey)
 	}); err != nil {
 		return fmt.Errorf("save git config: %w", err)
 	}
@@ -539,7 +557,7 @@ type gitConfig struct {
 
 var (
 	sectionPattern    = regexp.MustCompile(`^\s*\[([^]]+)\]\s*$`)
-	keyPattern        = regexp.MustCompile(`^([A-Za-z0-9_.-]+)\s*(?:=|\s+)\s*(.*?)\s*$`)
+	keyPattern        = regexp.MustCompile(`(?s)^([A-Za-z0-9_.-]+)\s*(?:=|\s+)\s*(.*?)\s*$`)
 	gitVersionPattern = regexp.MustCompile(`^git version ([0-9]+)\.([0-9]+)\.`)
 )
 
@@ -554,12 +572,38 @@ func readGitConfig(path string) (gitConfig, error) {
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
 	lines := []string{}
 	for scanner.Scan() {
-		lines = append(lines, strings.TrimSuffix(scanner.Text(), "\r"))
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		// Keep complete logical lines together so rewrites replace every part
+		// of a continued key. Preserve the escaped newlines of untouched keys.
+		for continuesGitConfigLine(line) && scanner.Scan() {
+			line += "\n" + strings.TrimSuffix(scanner.Text(), "\r")
+		}
+		lines = append(lines, line)
 	}
 	if err := scanner.Err(); err != nil {
 		return gitConfig{}, fmt.Errorf("scan config file: %w", err)
 	}
 	return gitConfig{lines: lines}, nil
+}
+
+func continuesGitConfigLine(line string) bool {
+	inQuote := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			if i+1 == len(line) {
+				return true
+			}
+			i++
+		case '"':
+			inQuote = !inQuote
+		case '#', ';':
+			if !inQuote {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // maxIncludeDepth bounds [include] recursion so a self-including or mutually
@@ -737,6 +781,13 @@ func (f *gitConfig) setIdentity(identity Identity) {
 	}
 	f.set("user.name", identity.Name)
 	f.set("user.email", identity.Email)
+}
+
+func (f *gitConfig) setCredentialHelper(command, accountKey string) {
+	// Reset helpers after all includes so an inherited account cannot win.
+	f.setMultiAfterIncludes("credential.helper", []string{"", strings.TrimSpace(command)})
+	f.removeAll("gha.account-key")
+	f.appendSection("gha", "account-key = "+quoteGitValue(strings.TrimSpace(accountKey)))
 }
 
 func (f *gitConfig) lastIncludePathIndex() int {
@@ -995,6 +1046,9 @@ func unquoteGitValue(value string) string {
 			return result.String()
 		case !inQuote && (c == ' ' || c == '\t'):
 			pendingSpace += string(c)
+			continue
+		case c == '\\' && i+1 < len(value) && value[i+1] == '\n':
+			i++
 			continue
 		}
 		result.WriteString(pendingSpace)

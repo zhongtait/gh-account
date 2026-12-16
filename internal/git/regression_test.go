@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,6 +64,118 @@ func TestConfigRewritesPreserveValuelessBooleans(t *testing.T) {
 				t.Fatalf("%s = %q after rewrite, want true", key, got)
 			}
 		}
+	}
+}
+
+func TestConfigRewritesHandleContinuations(t *testing.T) {
+	for _, ending := range []string{"\n", "\r\n"} {
+		t.Run(fmt.Sprintf("line ending %q", ending), func(t *testing.T) {
+			root := isolatedGitRepo(t)
+			path := filepath.Join(root, ".git", "config")
+			fixture := `[core]
+repositoryformatversion = 0
+[user]
+name = Old \
+User
+email = old@\
+example.com
+[remote "origin"]
+url = https://github.com/old/\
+repo.git
+[credential]
+helper = "!f() { \
+echo username=old; \
+echo password=old; \
+}; f"
+[test]
+quoted = "keep # hash; semicolon \
+and \"quotes\""
+unquoted = first \
+second
+escaped = "C:\\"
+afterescaped = retained
+comment = kept # comment ending in \
+aftercomment = retained
+# entire comment ending in \
+afterfullcomment = retained
+semicolon = kept ; comment ending in \
+aftersemicolon = retained
+`
+			fixture += "large = " + strings.Repeat("x", 40*1024) + "\\\n" + strings.Repeat("y", 40*1024) + "\n"
+			writeConfigFixture(t, path, strings.ReplaceAll(fixture, "\n", ending))
+			keys := []string{"test.quoted", "test.unquoted", "test.escaped", "test.afterescaped", "test.comment", "test.aftercomment", "test.afterfullcomment", "test.semicolon", "test.aftersemicolon", "test.large"}
+			original := make(map[string]string, len(keys))
+			for _, key := range keys {
+				original[key] = realGit(t, root, "config", "--local", "--get", key)
+			}
+			client := NewNativeClient(root)
+			ctx := context.Background()
+			if identity, err := client.GetIdentity(ctx, ScopeLocal); err != nil || identity != (Identity{Name: "Old User", Email: "old@example.com"}) {
+				t.Fatalf("continued identity = %+v, %v", identity, err)
+			}
+			if url, err := client.GetRemoteURL(ctx, "origin"); err != nil || url != "https://github.com/old/repo.git" {
+				t.Fatalf("continued remote = %q, %v", url, err)
+			}
+			for i := 0; i < 2; i++ {
+				if err := client.SetCredentialHelper(ctx, ScopeLocal, "new-helper", "github.com|new"); err != nil {
+					t.Fatal(err)
+				}
+				if err := client.SetIdentity(ctx, ScopeLocal, Identity{Name: "New User", Email: "new@example.com"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := client.SetRemoteURL(ctx, "origin", "https://github.com/new/repo.git"); err != nil {
+					t.Fatal(err)
+				}
+				realGit(t, root, "status", "--short")
+				if helpers := realGit(t, root, "config", "--local", "--get-all", "credential.helper"); helpers != "new-helper" {
+					t.Fatalf("credential helpers = %q", helpers)
+				}
+				if name := realGit(t, root, "config", "--local", "user.name"); name != "New User" {
+					t.Fatalf("user.name = %q", name)
+				}
+				for key, want := range original {
+					if got := realGit(t, root, "config", "--local", "--get", key); got != want {
+						t.Errorf("%s changed from %q to %q", key, want, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAccountConfigWriteKeepsIdentityAndCredentialsTogether(t *testing.T) {
+	root := isolatedGitRepo(t)
+	path := filepath.Join(root, ".git", "config")
+	initial := "[user]\nname = Old User\nemail = old@example.com\n[credential]\nhelper = old-helper\n[gha]\naccount-key = github.com|old\n"
+	writeConfigFixture(t, path, initial)
+	originalRename := gitRename
+	t.Cleanup(func() { gitRename = originalRename })
+	writeErr := errors.New("config replacement failed")
+	gitRename = func(string, string) error { return writeErr }
+	client := NewNativeClient(root)
+	identity := Identity{Name: "New User", Email: "new@example.com"}
+	if err := client.SetAccountConfig(context.Background(), ScopeLocal, identity, "new-helper", "github.com|new"); !errors.Is(err, writeErr) {
+		t.Fatalf("account config write error = %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != initial {
+		t.Fatalf("failed account write changed config: %q, %v", data, err)
+	}
+	if _, err := os.Stat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed write left config lock: %v", err)
+	}
+	gitRename = originalRename
+	if err := client.SetAccountConfig(context.Background(), ScopeLocal, identity, "new-helper", "github.com|new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := realGit(t, root, "config", "--local", "user.name"); got != identity.Name {
+		t.Fatalf("committed user.name = %q", got)
+	}
+	if got := realGit(t, root, "config", "--local", "--get-all", "credential.helper"); got != "new-helper" {
+		t.Fatalf("committed credential helpers = %q", got)
+	}
+	if got := realGit(t, root, "config", "--local", "gha.account-key"); got != "github.com|new" {
+		t.Fatalf("committed account key = %q", got)
 	}
 }
 

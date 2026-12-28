@@ -181,6 +181,10 @@ func TestIdentityCredentialStatusAndStoreErrors(t *testing.T) {
 		}
 		return response(200, io.NopCloser(strings.NewReader(`{"login":"alice"}`))), nil
 	})}
+	// Status must describe the identity verified by this request even if the file changes.
+	if status, err := c.Status(ctx); err != nil || status != "Logged in to ghe.example account alice (gha OAuth)" {
+		t.Fatalf("status=%q: %v", status, err)
+	}
 	if _, err := c.Status(ctx); err == nil || !strings.Contains(err.Error(), "load auth") {
 		t.Fatal(err)
 	}
@@ -198,7 +202,7 @@ func TestSwitchAndLogoutBranches(t *testing.T) {
 	}
 
 	writeMalformedAuth(t, store)
-	if err := c.SwitchUserAtHost(ctx, "alice", "github.com"); err == nil || !strings.Contains(err.Error(), "save auth") {
+	if err := c.SwitchUserAtHost(ctx, "alice", "github.com"); err == nil || !strings.Contains(err.Error(), "load auth") {
 		t.Fatal(err)
 	}
 

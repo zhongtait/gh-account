@@ -11,21 +11,21 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/zhongtait/gh-account/internal/config"
 	"github.com/zhongtait/gh-account/internal/ghman"
+	"github.com/zhongtait/gh-account/internal/github"
 )
 
 var (
 	ghLookPath   = exec.LookPath
 	ghExec       = runSystemGH
-	ghEnsure     = ensureGH
 	ghNewManager = func(configDir string, stdout, stderr io.Writer) *ghman.Manager {
 		return ghman.NewManager(configDir, stdout, stderr)
 	}
 )
 
-func ghManager() *ghman.Manager {
+func (app *application) ghManager() *ghman.Manager {
 	configDir := ""
-	if deps.Store != nil {
-		configDir = deps.Store.Dir
+	if app.deps.Store != nil {
+		configDir = app.deps.Store.Dir
 	}
 	if configDir == "" {
 		if dir, err := commandConfigDir(); err == nil {
@@ -34,13 +34,13 @@ func ghManager() *ghman.Manager {
 	}
 	// Progress messages go to stderr so they never mix with the stdout of the
 	// gh command being run (for example "gha api /user | jq").
-	m := ghNewManager(configDir, deps.Stderr, deps.Stderr)
+	m := ghNewManager(configDir, app.deps.Stderr, app.deps.Stderr)
 	m.LookPath = ghLookPath
 	return m
 }
 
-func ensureGH(ctx context.Context) (string, error) {
-	m := ghManager()
+func (app *application) ensureGH(ctx context.Context) (string, error) {
+	m := app.ghManager()
 	return m.EnsureGH(ctx)
 }
 
@@ -58,7 +58,7 @@ func runSystemGH(ctx context.Context, binary string, stdin io.Reader, stdout, st
 	return delegatedExitError(command.Run())
 }
 
-func newGHCmd() *cobra.Command {
+func (app *application) newGHCmd() *cobra.Command {
 	var flagAccount string
 
 	cmd := &cobra.Command{
@@ -80,10 +80,10 @@ func newGHCmd() *cobra.Command {
 			if len(ghArgs) > 0 {
 				switch ghArgs[0] {
 				case "install":
-					_, err := ghManager().Install(commandContext(cmd))
+					_, err := app.ghManager().Install(commandContext(cmd))
 					return err
 				case "path":
-					m := ghManager()
+					m := app.ghManager()
 					path, isManaged, err := m.FindGH()
 					if err != nil {
 						return err
@@ -92,23 +92,23 @@ func newGHCmd() *cobra.Command {
 					if isManaged {
 						source = "managed"
 					}
-					fmt.Fprintf(deps.Stdout, "%s (%s)\n", path, source)
+					fmt.Fprintf(app.deps.Stdout, "%s (%s)\n", path, source)
 					return nil
 				}
 			}
 
-			ghBin, err := ghEnsure(commandContext(cmd))
+			ghBin, err := app.ghEnsure(commandContext(cmd))
 			if err != nil {
 				return fmt.Errorf("ensure GitHub CLI (gh): %w", err)
 			}
 
 			if len(ghArgs) == 0 {
-				return ghExec(commandContext(cmd), ghBin, deps.Stdin, deps.Stdout, deps.Stderr, nil)
+				return ghExec(commandContext(cmd), ghBin, app.deps.Stdin, app.deps.Stdout, app.deps.Stderr, nil)
 			}
 
 			var extraEnv []string
-			if err := requireInitialized(); err == nil {
-				accountsFile, err := deps.Store.LoadAccounts()
+			if err := app.requireInitialized(); err == nil {
+				accountsFile, err := app.deps.Store.LoadAccounts()
 				if err != nil {
 					return err
 				}
@@ -125,7 +125,7 @@ func newGHCmd() *cobra.Command {
 					targetAccount = acc
 					foundAccount = true
 
-					cred, found, err := deps.Store.GetCredential(targetAccount.Hostname, targetAccount.Login)
+					cred, found, err := app.deps.Store.GetCredential(targetAccount.Hostname, targetAccount.Login)
 					if err != nil {
 						return err
 					}
@@ -136,19 +136,17 @@ func newGHCmd() *cobra.Command {
 					// The active gha credential is already available locally. Resolving
 					// it through CurrentIdentity would make every gha gh invocation
 					// depend on a network request to api.github.com before gh starts.
-					auth, err := deps.Store.LoadAuth()
+					auth, err := app.deps.Store.LoadAuth()
 					if err != nil {
 						return err
 					}
 					cred, exists := auth.Credentials[auth.Active]
 					if exists && strings.TrimSpace(cred.AccessToken) != "" {
-						for _, acc := range accountsFile.Accounts {
-							if sameGitHubAccount(cred.Login, cred.Hostname, acc.Login, acc.Hostname) {
-								targetAccount = acc
-								token = cred.AccessToken
-								foundAccount = true
-								break
-							}
+						aliases := matchingAliases(accountsFile.Accounts, cred.Login, cred.Hostname)
+						if len(aliases) > 0 {
+							targetAccount = accountsFile.Accounts[aliases[0]]
+							token = cred.AccessToken
+							foundAccount = true
 						}
 					}
 				}
@@ -170,13 +168,13 @@ func newGHCmd() *cobra.Command {
 						"GH_HOST=" + hostname,
 					}
 				} else if foundAccount && accountAlias != "" {
-					return fmt.Errorf("account %q (%s) has no OAuth token; run gha login %s first", accountAlias, targetAccount.Login, accountAlias)
+					return fmt.Errorf("%w: account %q (%s) has no OAuth token; run gha login %s first", github.ErrNoCredential, accountAlias, targetAccount.Login, accountAlias)
 				}
 			} else if accountAlias != "" {
 				return err
 			}
 
-			return ghExec(commandContext(cmd), ghBin, deps.Stdin, deps.Stdout, deps.Stderr, extraEnv, ghArgs...)
+			return ghExec(commandContext(cmd), ghBin, app.deps.Stdin, app.deps.Stdout, app.deps.Stderr, extraEnv, ghArgs...)
 		},
 	}
 

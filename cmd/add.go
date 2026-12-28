@@ -11,7 +11,7 @@ import (
 	"github.com/zhongtait/gh-account/internal/terminal"
 )
 
-func newAddCmd() *cobra.Command {
+func (app *application) newAddCmd() *cobra.Command {
 	var (
 		alias    string
 		hostname string
@@ -25,29 +25,29 @@ func newAddCmd() *cobra.Command {
 		Use:   "add [flags]",
 		Short: "Add a GitHub account profile (logs in via browser or manual)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := deps.Store.EnsureInitialized(); err != nil {
+			if err := app.deps.Store.EnsureInitialized(); err != nil {
 				return err
 			}
-			reader := bufio.NewReader(deps.Stdin)
+			reader := bufio.NewReader(app.deps.Stdin)
 
 			loginName := ""
 			ctx := commandContext(cmd)
 			if !manual {
-				if err := ensureOAuthClientID(reader); err != nil {
+				if err := app.ensureOAuthClientID(reader); err != nil {
 					return err
 				}
-				if loginErr := deps.GitHub.Login(ctx, hostname, "https"); loginErr != nil {
+				if loginErr := app.deps.GitHub.Login(ctx, hostname, "https"); loginErr != nil {
 					return fmt.Errorf("login failed: %w", loginErr)
 				}
 				var getErr error
-				loginName, getErr = deps.GitHub.CurrentLogin(ctx)
+				loginName, getErr = app.deps.GitHub.CurrentLogin(ctx)
 				if getErr != nil {
 					return fmt.Errorf("failed to get login name after auth: %w", getErr)
 				}
 				// Reuse the profile lookup so `gha add` resolves the verified
 				// primary email exactly like `gha login`, instead of asking the
 				// user to retype it.
-				if profileClient, ok := deps.GitHub.(github.ProfileClient); ok {
+				if profileClient, ok := app.deps.GitHub.(github.ProfileClient); ok {
 					if prof, profileErr := profileClient.CurrentProfile(ctx); profileErr == nil {
 						if gitName == "" {
 							gitName = prof.Name
@@ -55,7 +55,7 @@ func newAddCmd() *cobra.Command {
 						if email == "" {
 							email = prof.Email
 							if email != "" {
-								terminal.Info(deps.Stdout, "Detected GitHub email: %s", terminal.Bold(email))
+								terminal.Info(app.deps.Stdout, "Detected GitHub email: %s", terminal.Bold(email))
 							}
 						}
 					}
@@ -63,51 +63,31 @@ func newAddCmd() *cobra.Command {
 			}
 
 			var err error
-			alias, err = readValue(reader, "Alias", alias)
+			alias, err = app.readValue(reader, "Alias", alias)
 			if err != nil {
 				return err
 			}
 
-			if !manual {
-				gitName, err = readValue(reader, "Git Name", gitName)
+			if manual {
+				loginName, err = app.readValue(reader, "GitHub Login", "")
 				if err != nil {
 					return err
 				}
-				email, err = readValue(reader, "Email", email)
-				if err != nil {
-					return err
-				}
-				protocol, err = readValue(reader, "Protocol [https/ssh]", protocol)
-				if err != nil {
-					return err
-				}
-				if protocol == "" {
-					protocol = "https"
-				}
-			} else {
-				// manual mode: prompt GitHub Login
-				var login string
-				login, err = readValue(reader, "GitHub Login", "")
-				if err != nil {
-					return err
-				}
-				loginName = login
-
-				gitName, err = readValue(reader, "Git Name", gitName)
-				if err != nil {
-					return err
-				}
-				email, err = readValue(reader, "Email", email)
-				if err != nil {
-					return err
-				}
-				protocol, err = readValue(reader, "Protocol [https/ssh]", protocol)
-				if err != nil {
-					return err
-				}
-				if protocol == "" {
-					protocol = "https"
-				}
+			}
+			gitName, err = app.readValue(reader, "Git Name", gitName)
+			if err != nil {
+				return err
+			}
+			email, err = app.readValue(reader, "Email", email)
+			if err != nil {
+				return err
+			}
+			protocol, err = app.readValue(reader, "Protocol [https/ssh]", protocol)
+			if err != nil {
+				return err
+			}
+			if protocol == "" {
+				protocol = "https"
 			}
 
 			account := config.Account{
@@ -117,12 +97,17 @@ func newAddCmd() *cobra.Command {
 				Email:    email,
 				Protocol: protocol,
 			}
-			if err := deps.Store.UpsertAccount(alias, account); err != nil {
+			if manual {
+				err = app.deps.Store.UpsertAccount(alias, account)
+			} else {
+				err = app.saveLoginProfile(alias, account)
+			}
+			if err != nil {
 				return err
 			}
 
-			terminal.Success(deps.Stdout, "Saved account %s", terminal.Bold(alias))
-			terminal.Info(deps.Stdout, "login=%s git_name=%s email=%s protocol=%s", loginName, gitName, email, protocol)
+			terminal.Success(app.deps.Stdout, "Saved account %s", terminal.Bold(alias))
+			terminal.Info(app.deps.Stdout, "login=%s git_name=%s email=%s protocol=%s", loginName, gitName, email, protocol)
 			return nil
 		},
 	}
@@ -136,11 +121,11 @@ func newAddCmd() *cobra.Command {
 	return cmd
 }
 
-func readValue(reader *bufio.Reader, label, current string) (string, error) {
+func (app *application) readValue(reader *bufio.Reader, label, current string) (string, error) {
 	if strings.TrimSpace(current) != "" {
 		return strings.TrimSpace(current), nil
 	}
-	fmt.Fprintf(deps.Stdout, "%s: ", label)
+	fmt.Fprintf(app.deps.Stdout, "%s: ", label)
 	line, err := reader.ReadString('\n')
 	if err != nil && len(line) == 0 {
 		return "", err

@@ -18,9 +18,9 @@ import (
 
 func TestGHPassthroughPreservesNativeAccountLikeFlags(t *testing.T) {
 	commandSetup(t)
-	originalEnsure, originalExec := ghEnsure, ghExec
-	t.Cleanup(func() { ghEnsure, ghExec = originalEnsure, originalExec })
-	ghEnsure = func(context.Context) (string, error) { return "gh", nil }
+	originalEnsure, originalExec := app.ghEnsure, ghExec
+	t.Cleanup(func() { app.ghEnsure, ghExec = originalEnsure, originalExec })
+	app.ghEnsure = func(context.Context) (string, error) { return "gh", nil }
 	var executed []string
 	ghExec = func(_ context.Context, _ string, _ io.Reader, _, _ io.Writer, _ []string, args ...string) error {
 		executed = args
@@ -31,7 +31,7 @@ func TestGHPassthroughPreservesNativeAccountLikeFlags(t *testing.T) {
 		{"pr", "create", "--title", "--account", "--body", "-a"},
 		{"extension", "exec", "example", "--", "--account=alice"},
 	} {
-		command := newGHCmd()
+		command := app.newGHCmd()
 		if err := command.RunE(command, args); err != nil {
 			t.Fatal(err)
 		}
@@ -42,9 +42,9 @@ func TestGHPassthroughPreservesNativeAccountLikeFlags(t *testing.T) {
 }
 
 func TestGHInjectsCredentialsForTargetHost(t *testing.T) {
-	originalEnsure, originalExec := ghEnsure, ghExec
-	t.Cleanup(func() { ghEnsure, ghExec = originalEnsure, originalExec })
-	ghEnsure = func(context.Context) (string, error) { return "gh", nil }
+	originalEnsure, originalExec := app.ghEnsure, ghExec
+	t.Cleanup(func() { app.ghEnsure, ghExec = originalEnsure, originalExec })
+	app.ghEnsure = func(context.Context) (string, error) { return "gh", nil }
 	for _, tc := range []struct {
 		hostname string
 		tokenVar string
@@ -83,7 +83,7 @@ func TestGHInjectsCredentialsForTargetHost(t *testing.T) {
 			}
 			for _, args := range [][]string{{"gh", "api", "/user"}, {"gh", "--account", "work", "api", "/user"}} {
 				injected = nil
-				if err := ExecuteArgs(append([]string{"--config-dir", store.Dir}, args...)); err != nil {
+				if err := app.execute(t.Context(), append([]string{"--config-dir", store.Dir}, args...)); err != nil {
 					t.Fatal(err)
 				}
 				want := map[string]string{tc.tokenVar: "selected-token", tc.aliasVar: "selected-token", "GH_HOST": strings.ToLower(tc.hostname)}
@@ -105,11 +105,11 @@ func TestGHCmdHelpAndEmptyArgs(t *testing.T) {
 
 	oldLookPath := ghLookPath
 	oldExec := ghExec
-	oldEnsure := ghEnsure
+	oldEnsure := app.ghEnsure
 	defer func() {
 		ghLookPath = oldLookPath
 		ghExec = oldExec
-		ghEnsure = oldEnsure
+		app.ghEnsure = oldEnsure
 	}()
 
 	ghLookPath = func(file string) (string, error) {
@@ -126,7 +126,7 @@ func TestGHCmdHelpAndEmptyArgs(t *testing.T) {
 		return nil
 	}
 
-	ghCmd := newGHCmd()
+	ghCmd := app.newGHCmd()
 
 	// 1. Empty args runs gh directly
 	if err := ghCmd.RunE(ghCmd, nil); err != nil {
@@ -136,14 +136,14 @@ func TestGHCmdHelpAndEmptyArgs(t *testing.T) {
 		t.Fatalf("expected 0 args, got called=%v args=%v bin=%s", called, capturedArgs, capturedBin)
 	}
 
-	// 2. ghEnsure error
-	ghEnsure = func(ctx context.Context) (string, error) {
+	// 2. app.ghEnsure error
+	app.ghEnsure = func(ctx context.Context) (string, error) {
 		return "", errors.New("download failed")
 	}
 	if err := ghCmd.RunE(ghCmd, nil); err == nil || !strings.Contains(err.Error(), "ensure GitHub CLI (gh): download failed") {
 		t.Fatalf("expected download failed error, got: %v", err)
 	}
-	ghEnsure = ensureGH
+	app.ghEnsure = app.ensureGH
 
 	// 3. Help flags
 	if err := ghCmd.RunE(ghCmd, []string{"--help"}); err != nil {
@@ -164,7 +164,7 @@ func TestGHCmdInstallAndPath(t *testing.T) {
 		ghExec = oldExec
 	}()
 
-	ghCmd := newGHCmd()
+	ghCmd := app.newGHCmd()
 
 	// 1. Path when system gh available
 	ghLookPath = func(file string) (string, error) {
@@ -209,7 +209,7 @@ func TestGHCmdInstallAndPath(t *testing.T) {
 		return m
 	}
 	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
-	deps.Stdout, deps.Stderr = stdout, stderr
+	app.deps.Stdout, app.deps.Stderr = stdout, stderr
 	if err := ghCmd.RunE(ghCmd, []string{"install"}); err == nil {
 		t.Fatal("expected install network error")
 	}
@@ -224,11 +224,11 @@ func TestGHCmdAccountAndExecution(t *testing.T) {
 
 	oldLookPath := ghLookPath
 	oldExec := ghExec
-	oldEnsure := ghEnsure
+	oldEnsure := app.ghEnsure
 	defer func() {
 		ghLookPath = oldLookPath
 		ghExec = oldExec
-		ghEnsure = oldEnsure
+		app.ghEnsure = oldEnsure
 	}()
 
 	ghLookPath = func(file string) (string, error) {
@@ -243,7 +243,7 @@ func TestGHCmdAccountAndExecution(t *testing.T) {
 		return nil
 	}
 
-	ghCmd := newGHCmd()
+	ghCmd := app.newGHCmd()
 
 	// 1. Extract account flag error
 	if err := ghCmd.RunE(ghCmd, []string{"--account"}); err == nil || !strings.Contains(err.Error(), "--account requires an argument") {
@@ -251,18 +251,18 @@ func TestGHCmdAccountAndExecution(t *testing.T) {
 	}
 
 	// 2. gh not found with args
-	ghEnsure = func(ctx context.Context) (string, error) {
+	app.ghEnsure = func(ctx context.Context) (string, error) {
 		return "", errors.New("not found")
 	}
 	if err := ghCmd.RunE(ghCmd, []string{"pr", "list"}); err == nil || !strings.Contains(err.Error(), "ensure GitHub CLI (gh): not found") {
 		t.Fatalf("expected not found error, got: %v", err)
 	}
-	ghEnsure = ensureGH
+	app.ghEnsure = app.ensureGH
 
 	// 3. Uninitialized store with account flag
 	emptyStore := config.NewStore(t.TempDir())
-	oldStore := deps.Store
-	deps.Store = emptyStore
+	oldStore := app.deps.Store
+	app.deps.Store = emptyStore
 	if err := ghCmd.RunE(ghCmd, []string{"--account", "work", "pr", "list"}); err == nil || !strings.Contains(err.Error(), "config not initialized") {
 		t.Fatalf("expected uninitialized error, got: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestGHCmdAccountAndExecution(t *testing.T) {
 	if len(capturedEnv) != 0 {
 		t.Fatalf("expected no extra env for uninitialized store, got: %v", capturedEnv)
 	}
-	deps.Store = oldStore
+	app.deps.Store = oldStore
 
 	// 4. Initialized store, account not found
 	if err := ghCmd.RunE(ghCmd, []string{"--account", "nonexistent", "pr", "list"}); err == nil || !strings.Contains(err.Error(), "account \"nonexistent\" not found") {

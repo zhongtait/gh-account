@@ -2,57 +2,49 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/zhongtait/gh-account/internal/config"
 	"github.com/zhongtait/gh-account/internal/git"
 	"github.com/zhongtait/gh-account/internal/terminal"
 )
 
-func newSyncCmd() *cobra.Command {
+func (app *application) newSyncCmd() *cobra.Command {
+	var flagGlobal bool
 	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync git identity from the active GitHub login",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireInitialized(); err != nil {
+			if err := app.requireInitialized(); err != nil {
 				return err
 			}
 
 			ctx := commandContext(cmd)
-			login, hostname, err := currentGitHubIdentity(ctx)
+			login, hostname, err := app.currentGitHubIdentity(ctx)
 			if err != nil {
 				return fmt.Errorf("unable to detect active GitHub login: %w", err)
 			}
 
-			file, err := deps.Store.LoadAccounts()
+			file, err := app.deps.Store.LoadAccounts()
 			if err != nil {
 				return err
 			}
 
-			var alias string
-			var account config.Account
-			for name, candidate := range file.Accounts {
-				if sameGitHubAccount(login, hostname, candidate.Login, candidate.Hostname) {
-					alias = name
-					account = candidate
-					break
-				}
-			}
-			if alias == "" {
+			aliases := matchingAliases(file.Accounts, login, hostname)
+			if len(aliases) == 0 {
 				return fmt.Errorf("no configured account matches active login %q; run gha add", login)
 			}
-
-			cfg, err := deps.Store.LoadConfig()
+			cfg, err := app.deps.Store.LoadConfig()
 			if err != nil {
 				return err
 			}
-			scope, err := resolveScope(cfg)
+			scope, err := resolveScope(cfg, flagGlobal)
 			if err != nil {
 				return err
 			}
 
 			if scope == git.ScopeLocal {
-				isRepo, err := deps.Git.IsRepo(ctx)
+				isRepo, err := app.deps.Git.IsRepo(ctx)
 				if err != nil {
 					return err
 				}
@@ -61,12 +53,21 @@ func newSyncCmd() *cobra.Command {
 				}
 			}
 
-			if err := deps.Git.SetIdentity(ctx, scope, git.Identity{Name: account.GitName, Email: account.Email}); err != nil {
+			alias, err := app.resolveAlias(aliases, scope)
+			if err != nil {
+				return err
+			}
+			if alias == "" {
+				return fmt.Errorf("%w match %s/%s (%s); run gha use <alias>", ErrAmbiguousAccount, hostname, login, strings.Join(aliases, ", "))
+			}
+			account := file.Accounts[alias]
+			if err := app.deps.Git.SetIdentity(ctx, scope, git.Identity{Name: account.GitName, Email: account.Email}); err != nil {
 				return err
 			}
 
-			terminal.Success(deps.Stdout, "Synced git identity from %s (%s)", alias, login)
-			return printCurrentSummary(cmd, alias, account, scope)
+			terminal.Success(app.deps.Stdout, "Synced git identity from %s (%s)", alias, login)
+			report := currentReport{Login: login, Host: hostname, Authenticated: true, Alias: alias, Aliases: []string{alias}}
+			return app.showIdentity(ctx, report, account, scope, false)
 		},
 	}
 

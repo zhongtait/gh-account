@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,11 +25,7 @@ func main() {
 			return
 		}
 		// 包装过的退出错误带有额外的上下文，照常输出，但仍沿用子进程的退出码。
-		code := 1
-		var wrapped *cmd.ExitError
-		if errors.As(err, &wrapped) {
-			code = wrapped.Code
-		}
+		code := cmd.ExitCode(err)
 		// 脱敏错误消息中的敏感信息
 		sanitized := utils.RedactSensitiveData(err.Error())
 		terminal.Error(errorOutput, "%s", sanitized)

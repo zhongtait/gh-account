@@ -16,13 +16,13 @@ import (
 
 func TestGitCmdCloneForwardsDirFlag(t *testing.T) {
 	store, _, _, _ := commandSetup(t)
-	oldRun := cloneRun
-	oldDest := cloneDestinationFor
-	oldCustom := cloneCustomDest
+	oldRun := app.cloneRun
+	oldDest := app.cloneDestinationFor
+	oldCustom := app.cloneCustomDest
 	t.Cleanup(func() {
-		cloneRun = oldRun
-		cloneDestinationFor = oldDest
-		cloneCustomDest = oldCustom
+		app.cloneRun = oldRun
+		app.cloneDestinationFor = oldDest
+		app.cloneCustomDest = oldCustom
 	})
 
 	if err := store.UpsertAccount("personal", config.Account{
@@ -36,7 +36,7 @@ func TestGitCmdCloneForwardsDirFlag(t *testing.T) {
 	}
 
 	var usedDestination string
-	cloneRun = func(context.Context, string, remote.Info, config.Account) error { return nil }
+	app.cloneRun = func(context.Context, string, remote.Info, config.Account) error { return nil }
 	destination := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(destination, ".git"), 0o755); err != nil {
 		t.Fatal(err)
@@ -44,8 +44,8 @@ func TestGitCmdCloneForwardsDirFlag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(destination, ".git", "config"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cloneDestinationFor = func(_ string, _ remote.Info) (string, error) {
-		usedDestination = cloneCustomDest
+	app.cloneDestinationFor = func(_ string, _ remote.Info) (string, error) {
+		usedDestination = app.cloneCustomDest
 		return destination, nil
 	}
 
@@ -58,7 +58,7 @@ func TestGitCmdCloneForwardsDirFlag(t *testing.T) {
 		{"clone", "--account=personal", "https://github.com/personal/repo.git", "--dir=custom-dir"},
 	} {
 		usedDestination = ""
-		if err := newGitCmd().RunE(newGitCmd(), args); err != nil {
+		if err := app.newGitCmd().RunE(app.newGitCmd(), args); err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
 		if usedDestination != "custom-dir" {
@@ -67,7 +67,7 @@ func TestGitCmdCloneForwardsDirFlag(t *testing.T) {
 	}
 
 	for _, flag := range []string{"-d", "--dir", "-a", "--account"} {
-		if err := newGitCmd().RunE(newGitCmd(), []string{"clone", "repo", flag}); err == nil {
+		if err := app.newGitCmd().RunE(app.newGitCmd(), []string{"clone", "repo", flag}); err == nil {
 			t.Fatalf("missing %s value accepted", flag)
 		}
 	}
@@ -135,7 +135,7 @@ func TestGitCmdHelpAndNoArgs(t *testing.T) {
 		return nil
 	}
 
-	gitCmd := newGitCmd()
+	gitCmd := app.newGitCmd()
 	// No args: runs git directly
 	if err := gitCmd.RunE(gitCmd, nil); err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestGitCmdHelpAndNoArgs(t *testing.T) {
 
 func TestGitCmdExtractAccountFlagErrors(t *testing.T) {
 	commandSetup(t)
-	gitCmd := newGitCmd()
+	gitCmd := app.newGitCmd()
 
 	// Missing arg after --account
 	if err := gitCmd.RunE(gitCmd, []string{"--account"}); err == nil || !strings.Contains(err.Error(), "--account requires an argument") {
@@ -188,7 +188,7 @@ func TestGitCmdWithAccountFlagOnly(t *testing.T) {
 		return nil
 	}
 
-	gitCmd := newGitCmd()
+	gitCmd := app.newGitCmd()
 	// --account work with no git args
 	if err := gitCmd.RunE(gitCmd, []string{"--account", "work"}); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestGitCmdPassthroughExecution(t *testing.T) {
 		return nil
 	}
 
-	gitCmd := newGitCmd()
+	gitCmd := app.newGitCmd()
 	// Plain git status
 	if err := gitCmd.RunE(gitCmd, []string{"status", "-s"}); err != nil {
 		t.Fatal(err)
@@ -273,24 +273,24 @@ func TestGitCmdPassthroughExecution(t *testing.T) {
 
 	// Uninitialized store error
 	storeUninit := config.NewStore(t.TempDir())
-	oldStore := deps.Store
-	deps.Store = storeUninit
+	oldStore := app.deps.Store
+	app.deps.Store = storeUninit
 	if err := gitCmd.RunE(gitCmd, []string{"--account", "work", "status"}); err == nil || !strings.Contains(err.Error(), "config not initialized") {
 		t.Fatalf("expected uninitialized error, got: %v", err)
 	}
-	deps.Store = oldStore
+	app.deps.Store = oldStore
 }
 
 func TestGitCmdCloneIntegration(t *testing.T) {
 	store, _, _, _ := commandSetup(t)
-	oldRun := cloneRun
-	oldDest := cloneDestinationFor
-	defer func() { cloneRun = oldRun; cloneDestinationFor = oldDest }()
+	oldRun := app.cloneRun
+	oldDest := app.cloneDestinationFor
+	defer func() { app.cloneRun = oldRun; app.cloneDestinationFor = oldDest }()
 
 	tempDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(tempDir, ".git"), 0o755)
 	_ = os.WriteFile(filepath.Join(tempDir, ".git", "config"), nil, 0o644)
-	cloneDestinationFor = func(string, remote.Info) (string, error) {
+	app.cloneDestinationFor = func(string, remote.Info) (string, error) {
 		return tempDir, nil
 	}
 
@@ -304,11 +304,11 @@ func TestGitCmdCloneIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cloneRun = func(ctx context.Context, repository string, info remote.Info, account config.Account) error {
+	app.cloneRun = func(ctx context.Context, repository string, info remote.Info, account config.Account) error {
 		return nil
 	}
 
-	gitCmd := newGitCmd()
+	gitCmd := app.newGitCmd()
 
 	// Clone help
 	if err := gitCmd.RunE(gitCmd, []string{"clone", "--help"}); err != nil {
@@ -353,8 +353,8 @@ func TestGitCmdDispatchToGHASubcommands(t *testing.T) {
 	oldGitExec := gitExec
 	defer func() { gitExec = oldGitExec }()
 
-	gitCmd := newGitCmd()
-	root := NewRootCommand()
+	gitCmd := app.newGitCmd()
+	root := app.rootCommand()
 	root.AddCommand(gitCmd)
 
 	// 1. gha git list -> dispatches to gha list
@@ -411,7 +411,7 @@ func TestGitCmdDispatchToGHASubcommands(t *testing.T) {
 	}
 
 	// 9. findGHASubcommand on standalone command without root returns nil
-	standaloneCmd := newGitCmd()
+	standaloneCmd := app.newGitCmd()
 	if c := findGHASubcommand(standaloneCmd, "use"); c != nil {
 		t.Fatal("expected nil when no root")
 	}

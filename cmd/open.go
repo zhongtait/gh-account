@@ -12,7 +12,7 @@ import (
 
 var openBrowser = github.OpenBrowser
 
-func newOpenCmd() *cobra.Command {
+func (app *application) newOpenCmd() *cobra.Command {
 	var flagRepo bool
 	var flagPR bool
 	var flagIssues bool
@@ -23,7 +23,7 @@ func newOpenCmd() *cobra.Command {
 		Aliases:           []string{"browse"},
 		Short:             "Open GitHub repository or account profile in browser",
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeAccountAliases,
+		ValidArgsFunction: app.completeAccountAliases,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
 			targetURL := ""
@@ -40,19 +40,19 @@ func newOpenCmd() *cobra.Command {
 						targetURL += "/actions"
 					}
 				} else {
-					if err := requireInitialized(); err != nil {
+					if err := app.requireInitialized(); err != nil {
 						return err
 					}
-					account, err := deps.Store.GetAccount(target)
+					account, err := app.deps.Store.GetAccount(target)
 					if err != nil {
 						return err
 					}
 					targetURL = fmt.Sprintf("https://%s/%s", account.Hostname, account.Login)
 				}
 			} else {
-				isRepo, _ := deps.Git.IsRepo(ctx)
+				isRepo, _ := app.deps.Git.IsRepo(ctx)
 				if isRepo {
-					if remoteURL, err := deps.Git.GetRemoteURL(ctx, "origin"); err == nil {
+					if remoteURL, err := app.deps.Git.GetRemoteURL(ctx, "origin"); err == nil {
 						if info, err := remote.Parse(remoteURL); err == nil {
 							targetURL = fmt.Sprintf("https://%s/%s/%s", info.Host, info.Owner, info.Repo)
 							if flagPR {
@@ -67,8 +67,8 @@ func newOpenCmd() *cobra.Command {
 				}
 
 				if targetURL == "" {
-					if err := requireInitialized(); err == nil {
-						if login, host, err := currentGitHubIdentity(ctx); err == nil && login != "" {
+					if err := app.requireInitialized(); err == nil {
+						if login, host, err := app.currentGitHubIdentity(ctx); err == nil && login != "" {
 							if host == "" {
 								host = "github.com"
 							}
@@ -82,12 +82,12 @@ func newOpenCmd() *cobra.Command {
 				}
 			}
 
-			terminal.Info(deps.Stdout, "Opening %s", terminal.Bold(targetURL))
-			if flagNoBrowser {
+			terminal.Info(app.deps.Stdout, "Opening %s", terminal.Bold(targetURL))
+			if app.flagNoBrowser {
 				return nil
 			}
 			if err := openBrowser(targetURL); err != nil {
-				terminal.Warn(deps.Stdout, "failed to open browser: %v", err)
+				terminal.Warn(app.deps.Stdout, "failed to open browser: %v", err)
 			}
 			return nil
 		},

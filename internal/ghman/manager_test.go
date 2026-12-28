@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -626,5 +627,47 @@ func TestInstallRejectsContentThatDoesNotMatchPinnedChecksum(t *testing.T) {
 		if err != nil || len(decoded) != sha256.Size {
 			t.Errorf("%s has an invalid SHA-256 value %q", name, digest)
 		}
+	}
+}
+
+func TestInstallRetryAfterInterruptedDownload(t *testing.T) {
+	binary := []byte("new gh")
+	archive, err := createTestZip("gh", binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var interrupted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !interrupted.Swap(true) {
+			w.Header().Set("Content-Length", "4096")
+			w.Write(archive[:8])
+			return
+		}
+		serveReleaseAsset(w, r, "gh_"+testUnpinnedVersion+"_macOS_arm64.zip", archive)
+	}))
+	defer server.Close()
+	m := NewManager(t.TempDir(), nil, nil)
+	m.GOOS, m.GOARCH, m.Version, m.BaseURL = "darwin", "arm64", testUnpinnedVersion, server.URL
+	dir := filepath.Dir(m.ManagedPath())
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.ManagedPath(), []byte("old gh"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Install(t.Context()); err == nil {
+		t.Fatal("accepted truncated download")
+	}
+	if data, err := os.ReadFile(m.ManagedPath()); err != nil || string(data) != "old gh" {
+		t.Fatalf("old binary: %s %v", data, err)
+	}
+	if _, err := m.Install(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(m.ManagedPath()); err != nil || !bytes.Equal(data, binary) {
+		t.Fatalf("retry: %s %v", data, err)
+	}
+	if files, err := filepath.Glob(filepath.Join(dir, "gh-download-*")); err != nil || len(files) > 0 {
+		t.Fatalf("temporary files: %v %v", files, err)
 	}
 }

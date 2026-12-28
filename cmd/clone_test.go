@@ -39,10 +39,10 @@ func TestCloneWithAccountConfiguresLocalRepository(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	oldDeps := deps
-	oldClone := cloneGit
-	defer func() { deps = oldDeps; cloneGit = oldClone }()
-	deps = Dependencies{
+	oldDeps := app.deps
+	oldClone := app.cloneGit
+	defer func() { app.deps = oldDeps; app.cloneGit = oldClone }()
+	app.deps = Dependencies{
 		Store:  store,
 		GitHub: cloneTestGitHub{credentials: map[string]bool{"github.com|personal": true}},
 		Stdout: io.Discard,
@@ -50,7 +50,7 @@ func TestCloneWithAccountConfiguresLocalRepository(t *testing.T) {
 		Stdin:  strings.NewReader(""),
 	}
 	destination := filepath.Join(t.TempDir(), "repo")
-	cloneGit = func(_ context.Context, _ string, _ string, _ io.Writer, _ io.Writer) error {
+	app.cloneGit = func(_ context.Context, _ string, _ string, _ io.Writer, _ io.Writer) error {
 		if err := os.MkdirAll(filepath.Join(destination, ".git"), 0o755); err != nil {
 			return err
 		}
@@ -61,11 +61,11 @@ func TestCloneWithAccountConfiguresLocalRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alias, account, err := selectCloneAccount(context.Background(), nil, info, "personal", true)
+	alias, account, err := app.selectCloneAccount(context.Background(), nil, info, "personal", true)
 	if err != nil || alias != "personal" {
-		t.Fatalf("selectCloneAccount = %q, %+v, %v", alias, account, err)
+		t.Fatalf("app.selectCloneAccount = %q, %+v, %v", alias, account, err)
 	}
-	if err := cloneWithAccount(context.Background(), info.Raw, info, account); err != nil {
+	if err := app.cloneWithAccount(context.Background(), info.Raw, info, account); err != nil {
 		t.Fatal(err)
 	}
 
@@ -86,7 +86,7 @@ func TestCloneWithAccountConfiguresLocalRepository(t *testing.T) {
 }
 
 func TestCloneCommandAcceptsAutoAndUseSyntax(t *testing.T) {
-	cmd := newCloneCmd()
+	cmd := app.newCloneCmd()
 	if err := cmd.Args(cmd, []string{"https://github.com/owner/repo.git"}); err != nil {
 		t.Fatalf("auto syntax rejected: %v", err)
 	}

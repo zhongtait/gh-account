@@ -22,7 +22,7 @@ var (
 
 // newCredentialHelperCmd implements Git's credential helper protocol. Git
 // appends the operation (get, store, or erase) to the configured command.
-func newCredentialHelperCmd() *cobra.Command {
+func (app *application) newCredentialHelperCmd() *cobra.Command {
 	var accountKey string
 
 	cmd := &cobra.Command{
@@ -34,7 +34,7 @@ func newCredentialHelperCmd() *cobra.Command {
 				return nil
 			}
 
-			request, err := readCredentialRequest(deps.Stdin)
+			request, err := readCredentialRequest(app.deps.Stdin)
 			if err != nil {
 				return err
 			}
@@ -51,7 +51,7 @@ func newCredentialHelperCmd() *cobra.Command {
 				return nil
 			}
 
-			credential, found, err := deps.Store.GetCredential(credentialHost, login)
+			credential, found, err := app.deps.Store.GetCredential(credentialHost, login)
 			if err != nil {
 				return err
 			}

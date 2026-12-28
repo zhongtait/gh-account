@@ -15,9 +15,9 @@ import (
 
 // Check is a single doctor diagnostic result.
 type Check struct {
-	Name    string
-	OK      bool
-	Message string
+	Name    string `json:"name"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
 }
 
 // Report aggregates doctor checks.

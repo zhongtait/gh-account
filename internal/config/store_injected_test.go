@@ -372,3 +372,39 @@ func TestInjectedMatchDirectoryAndLockErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSwitchActiveWriteFailures(t *testing.T) {
+	restoreStoreHooks(t)
+	store := NewStore(t.TempDir())
+	auth := DefaultAuth()
+	auth.Credentials["work"] = Credential{Login: "work", Hostname: "github.com", AccessToken: "test"}
+	if err := store.SaveAuth(auth); err != nil {
+		t.Fatal(err)
+	}
+	selectWork := func(AuthFile) (string, error) { return "work", nil }
+	gitErr := errors.New("git config locked")
+	apply := func() error { return gitErr }
+	if err := store.SwitchActive("", selectWork, apply); !errors.Is(err, gitErr) {
+		t.Fatal(err)
+	}
+	restored, err := store.LoadAuth()
+	if err != nil || restored.Active != "" {
+		t.Fatalf("expected empty active login, got %q: %v", restored.Active, err)
+	}
+	writeErr := errors.New("disk full")
+	failWrite := func(string, []byte, os.FileMode) error { return writeErr }
+	err = store.SwitchActive("", selectWork, func() error {
+		storeAtomicWriteFile = failWrite
+		return gitErr
+	})
+	if !errors.Is(err, gitErr) || !errors.Is(err, writeErr) {
+		t.Fatalf("missing rollback error: %v", err)
+	}
+	err = store.SwitchActive("", func(AuthFile) (string, error) { return "", nil }, func() error {
+		t.Fatal("applied Git changes after auth write failure")
+		return nil
+	})
+	if !errors.Is(err, writeErr) {
+		t.Fatal(err)
+	}
+}

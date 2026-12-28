@@ -1,42 +1,58 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
-	"github.com/zhongtait/gh-account/internal/config"
 	"github.com/zhongtait/gh-account/internal/terminal"
-	"github.com/zhongtait/gh-account/internal/utils"
 )
 
-func newListCmd() *cobra.Command {
-	return &cobra.Command{
+type accountRow struct {
+	Alias         string `json:"alias"`
+	Login         string `json:"login"`
+	Host          string `json:"hostname"`
+	Name          string `json:"git_name"`
+	Email         string `json:"email"`
+	Protocol      string `json:"protocol"`
+	Authenticated bool   `json:"authenticated"`
+	Active        bool   `json:"active"`
+}
+
+func (app *application) newListCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List configured accounts",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireInitialized(); err != nil {
+			if err := app.requireInitialized(); err != nil {
 				return err
 			}
 
-			file, err := deps.Store.LoadAccounts()
+			file, err := app.deps.Store.LoadAccounts()
 			if err != nil {
 				return err
 			}
 			if len(file.Accounts) == 0 {
-				terminal.Info(deps.Stdout, "No accounts configured. Run %s", terminal.Bold("gha add"))
+				if asJSON {
+					return json.NewEncoder(app.deps.Stdout).Encode([]accountRow{})
+				}
+				terminal.Info(app.deps.Stdout, "No accounts configured. Run %s", terminal.Bold("gha add"))
 				return nil
 			}
 
 			// Load and decrypt auth.yaml once. Calling Store.GetCredential for
 			// every account would reread and decrypt the complete credential file
 			// for each row in the table.
-			auth, authErr := deps.Store.LoadAuth()
+			auth, err := app.deps.Store.LoadAuth()
+			if err != nil {
+				return fmt.Errorf("load auth: %w", err)
+			}
 			credentialKeys := loadedCredentialKeys(auth)
 
-			activeLogin, activeHostname, _ := currentGitHubIdentity(commandContext(cmd))
+			activeAlias := app.activeProfile(commandContext(cmd), auth, file.Accounts)
 
 			aliases := make([]string, 0, len(file.Accounts))
 			for alias := range file.Accounts {
@@ -44,38 +60,34 @@ func newListCmd() *cobra.Command {
 			}
 			sort.Strings(aliases)
 
-			w := tabwriter.NewWriter(deps.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "ALIAS\tLOGIN\tEMAIL\tPROTOCOL\tAUTH\tACTIVE")
+			rows := make([]accountRow, 0, len(aliases))
 			for _, alias := range aliases {
 				account := file.Accounts[alias]
-				active := ""
-				if activeLogin != "" && sameGitHubAccount(activeLogin, activeHostname, account.Login, account.Hostname) {
-					active = "*"
+				_, found := credentialKeys[credentialIdentityKey(account.Login, account.Hostname)]
+				rows = append(rows, accountRow{
+					Alias: alias, Login: account.Login, Host: account.Hostname,
+					Name: account.GitName, Email: account.Email, Protocol: account.Protocol,
+					Authenticated: found, Active: alias == activeAlias,
+				})
+			}
+			if asJSON {
+				return json.NewEncoder(app.deps.Stdout).Encode(rows)
+			}
+			w := tabwriter.NewWriter(app.deps.Stdout, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(w, "ALIAS\tLOGIN\tEMAIL\tPROTOCOL\tAUTH\tACTIVE")
+			for _, row := range rows {
+				mark, status := "", "no token"
+				if row.Active {
+					mark = "*"
 				}
-				authStatus := "no token"
-				if authErr == nil {
-					if _, found := credentialKeys[credentialIdentityKey(account.Login, account.Hostname)]; found {
-						authStatus = "logged in"
-					}
+				if row.Authenticated {
+					status = "logged in"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", alias, account.Login, account.Email, account.Protocol, authStatus, active)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", row.Alias, row.Login, row.Email, row.Protocol, status, mark)
 			}
 			return w.Flush()
 		},
 	}
-}
-
-func loadedCredentialKeys(auth config.AuthFile) map[string]struct{} {
-	keys := make(map[string]struct{}, len(auth.Credentials))
-	for _, credential := range auth.Credentials {
-		if strings.TrimSpace(credential.AccessToken) == "" {
-			continue
-		}
-		keys[credentialIdentityKey(credential.Login, credential.Hostname)] = struct{}{}
-	}
-	return keys
-}
-
-func credentialIdentityKey(login, hostname string) string {
-	return strings.ToLower(strings.TrimSpace(login)) + "\x00" + utils.NormalizeHostname(hostname)
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write machine-readable JSON")
+	return cmd
 }

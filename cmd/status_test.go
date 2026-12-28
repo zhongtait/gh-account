@@ -12,13 +12,13 @@ func TestStatusCmd(t *testing.T) {
 
 	// 1. Uninitialized error
 	emptyStore := config.NewStore(t.TempDir())
-	oldStore := deps.Store
-	deps.Store = emptyStore
-	cmd := newStatusCmd()
+	oldStore := app.deps.Store
+	app.deps.Store = emptyStore
+	cmd := app.newStatusCmd()
 	if err := cmd.RunE(cmd, nil); err == nil || !strings.Contains(err.Error(), "config not initialized") {
 		t.Fatalf("expected uninitialized error, got: %v", err)
 	}
-	deps.Store = oldStore
+	app.deps.Store = oldStore
 
 	// 2. Status error from GitHub client
 	oldLogin := gh.login

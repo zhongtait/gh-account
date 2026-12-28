@@ -13,7 +13,7 @@ import (
 
 var clipboardCopy = clipboard.Copy
 
-func newTokenCmd() *cobra.Command {
+func (app *application) newTokenCmd() *cobra.Command {
 	var flagCopy bool
 	var flagCheck bool
 
@@ -22,17 +22,19 @@ func newTokenCmd() *cobra.Command {
 		Short: "Display or copy the GitHub OAuth access token for an account",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireInitialized(); err != nil {
+			if err := app.requireInitialized(); err != nil {
 				return err
 			}
 
-			accountsFile, err := deps.Store.LoadAccounts()
+			accountsFile, err := app.deps.Store.LoadAccounts()
 			if err != nil {
 				return err
 			}
 
 			var targetAlias string
 			var targetAccount config.Account
+			var cred config.Credential
+			var found bool
 
 			if len(args) > 0 {
 				targetAlias = strings.TrimSpace(args[0])
@@ -41,42 +43,44 @@ func newTokenCmd() *cobra.Command {
 					return fmt.Errorf("account %q not found", targetAlias)
 				}
 				targetAccount = acc
+				cred, found, err = app.deps.Store.GetCredential(acc.Hostname, acc.Login)
+				if err != nil {
+					return err
+				}
 			} else {
-				activeLogin, activeHostname, _ := currentGitHubIdentity(commandContext(cmd))
-				if activeLogin != "" {
-					for alias, acc := range accountsFile.Accounts {
-						if sameGitHubAccount(activeLogin, activeHostname, acc.Login, acc.Hostname) {
-							targetAlias = alias
-							targetAccount = acc
-							break
-						}
-					}
+				auth, err := app.deps.Store.LoadAuth()
+				if err != nil {
+					return err
+				}
+				activeLogin, activeHostname := app.activeFromSnapshot(commandContext(cmd), auth)
+				aliases := matchingAliases(accountsFile.Accounts, activeLogin, activeHostname)
+				if len(aliases) > 0 {
+					// Aliases sharing a host and login refer to the same credential.
+					targetAlias = aliases[0]
+					targetAccount = accountsFile.Accounts[targetAlias]
+					cred, found = auth.LookupCredential(targetAccount.Hostname, targetAccount.Login)
 				}
 				if targetAlias == "" {
-					return fmt.Errorf("no active account found; specify an alias or use %s", terminal.Bold("gha use <alias>"))
+					return fmt.Errorf("%w: no active account found; specify an alias or use %s", github.ErrNoCredential, terminal.Bold("gha use <alias>"))
 				}
 			}
 
-			cred, found, err := deps.Store.GetCredential(targetAccount.Hostname, targetAccount.Login)
-			if err != nil {
-				return err
-			}
 			if !found || strings.TrimSpace(cred.AccessToken) == "" {
-				return fmt.Errorf("account %q (%s) has no OAuth token; run %s first", targetAlias, targetAccount.Login, terminal.Bold("gha login "+targetAlias))
+				return fmt.Errorf("%w: account %q (%s) has no OAuth token; run %s first", github.ErrNoCredential, targetAlias, targetAccount.Login, terminal.Bold("gha login "+targetAlias))
 			}
 
 			token := cred.AccessToken
 
 			if flagCheck {
-				if inspector, ok := deps.GitHub.(github.TokenInspector); ok {
+				if inspector, ok := app.deps.GitHub.(github.TokenInspector); ok {
 					info, err := inspector.InspectToken(commandContext(cmd), targetAccount.Hostname, token)
 					if err != nil {
-						terminal.Error(deps.Stdout, "Token check failed: %v", err)
+						terminal.Error(app.deps.Stdout, "Token check failed: %v", err)
 						return err
 					}
-					terminal.Success(deps.Stdout, "Token is valid for %s (%s)", terminal.Bold(info.Login), targetAccount.Hostname)
+					terminal.Success(app.deps.Stdout, "Token is valid for %s (%s)", terminal.Bold(info.Login), targetAccount.Hostname)
 					if len(info.Scopes) > 0 {
-						terminal.Info(deps.Stdout, "Scopes: %s", strings.Join(info.Scopes, ", "))
+						terminal.Info(app.deps.Stdout, "Scopes: %s", strings.Join(info.Scopes, ", "))
 						hasWorkflow := false
 						hasReadOrg := false
 						for _, s := range info.Scopes {
@@ -88,21 +92,21 @@ func newTokenCmd() *cobra.Command {
 							}
 						}
 						if hasWorkflow {
-							terminal.Success(deps.Stdout, "✓ workflow scope present (Actions push permitted)")
+							terminal.Success(app.deps.Stdout, "✓ workflow scope present (Actions push permitted)")
 						} else {
-							terminal.Warn(deps.Stdout, "⚠ workflow scope missing (pushing .github/workflows/*.yml may fail)")
+							terminal.Warn(app.deps.Stdout, "⚠ workflow scope missing (pushing .github/workflows/*.yml may fail)")
 						}
 						if hasReadOrg {
-							terminal.Success(deps.Stdout, "✓ read:org scope present (PR comments & org access permitted)")
+							terminal.Success(app.deps.Stdout, "✓ read:org scope present (PR comments & org access permitted)")
 						} else {
-							terminal.Warn(deps.Stdout, "⚠ read:org scope missing (viewing PR comments or org items may fail)")
+							terminal.Warn(app.deps.Stdout, "⚠ read:org scope missing (viewing PR comments or org items may fail)")
 						}
 					} else {
-						terminal.Info(deps.Stdout, "Scopes: (none or fine-grained PAT)")
+						terminal.Info(app.deps.Stdout, "Scopes: (none or fine-grained PAT)")
 					}
 					return nil
 				}
-				terminal.Warn(deps.Stdout, "Token inspection is not supported by current GitHub client")
+				terminal.Warn(app.deps.Stdout, "Token inspection is not supported by current GitHub client")
 				return nil
 			}
 
@@ -110,11 +114,11 @@ func newTokenCmd() *cobra.Command {
 				if err := clipboardCopy(token); err != nil {
 					return fmt.Errorf("copy to clipboard: %w", err)
 				}
-				terminal.Success(deps.Stdout, "Token copied to clipboard for %s (%s)", targetAlias, targetAccount.Login)
+				terminal.Success(app.deps.Stdout, "Token copied to clipboard for %s (%s)", targetAlias, targetAccount.Login)
 				return nil
 			}
 
-			fmt.Fprintln(deps.Stdout, token)
+			fmt.Fprintln(app.deps.Stdout, token)
 			return nil
 		},
 	}

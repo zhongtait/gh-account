@@ -115,26 +115,41 @@ func (c *NativeClient) GetIdentity(ctx context.Context, scope Scope) (Identity, 
 	if err != nil {
 		return Identity{}, fmt.Errorf("load git config: %w", err)
 	}
-	identity := Identity{Name: file.get("user.name"), Email: file.get("user.email")}
-	if file.hasConditionalIncludes() {
-		nameValues, err := c.configValuesWithGit(ctx, scope, "user.name")
-		if err != nil {
-			return Identity{}, err
+	if !file.hasConditionalIncludes() {
+		return Identity{Name: file.get("user.name"), Email: file.get("user.email")}, nil
+	}
+	// --null --get-regexp emits key, newline, value, NUL. Keep the last
+	// occurrence of each key, including explicit empty overrides.
+	entries, err := c.configValuesWithGit(ctx, scope, "--get-regexp", "^user[.](name|email)$")
+	if err != nil {
+		return Identity{}, err
+	}
+	var identity Identity
+	for _, entry := range entries {
+		key, value, _ := strings.Cut(entry, "\n")
+		switch key {
+		case "user.name":
+			identity.Name = value
+		case "user.email":
+			identity.Email = value
 		}
-		emailValues, err := c.configValuesWithGit(ctx, scope, "user.email")
-		if err != nil {
-			return Identity{}, err
-		}
-		identity.Name = lastValue(nameValues)
-		identity.Email = lastValue(emailValues)
 	}
 	return identity, nil
 }
 
 // SetIdentity writes user.name and user.email for the given scope.
 func (c *NativeClient) SetIdentity(ctx context.Context, scope Scope, identity Identity) error {
+	return c.SetProfileIdentity(scope, identity, "")
+}
+
+// SetProfileIdentity records the selected author and optional profile without
+// changing the credential helper, as needed for SSH clones.
+func (c *NativeClient) SetProfileIdentity(scope Scope, identity Identity, alias string) error {
 	if err := c.updateConfig(scope, func(file *gitConfig) {
 		file.setIdentity(identity)
+		if alias != "" {
+			file.set("gha.profile", alias)
+		}
 	}); err != nil {
 		return fmt.Errorf("save git config: %w", err)
 	}
@@ -145,6 +160,20 @@ func (c *NativeClient) SetIdentity(ctx context.Context, scope Scope, identity Id
 // selected Git config scope. An empty helper value resets helpers inherited
 // from broader scopes, so a stale system credential cannot win first.
 func (c *NativeClient) SetCredentialHelper(ctx context.Context, scope Scope, command, accountKey string) error {
+	return c.configureAccount(scope, command, accountKey, "", nil)
+}
+
+// SetAccountConfig configures an identity without a named profile.
+func (c *NativeClient) SetAccountConfig(ctx context.Context, scope Scope, identity Identity, command, accountKey string) error {
+	return c.configureAccount(scope, command, accountKey, "", &identity)
+}
+
+// SetAccount commits the binding and author under one Git config lock.
+func (c *NativeClient) SetAccount(scope Scope, command, accountKey, alias string, identity Identity) error {
+	return c.configureAccount(scope, command, accountKey, alias, &identity)
+}
+
+func (c *NativeClient) configureAccount(scope Scope, command, accountKey, alias string, identity *Identity) error {
 	if strings.TrimSpace(command) == "" {
 		return errors.New("credential helper command is required")
 	}
@@ -152,29 +181,29 @@ func (c *NativeClient) SetCredentialHelper(ctx context.Context, scope Scope, com
 		return errors.New("credential account key is required")
 	}
 	if err := c.updateConfig(scope, func(file *gitConfig) {
-		file.setCredentialHelper(command, accountKey)
+		if identity != nil {
+			file.setIdentity(*identity)
+		}
+		file.setCredentialHelper(command, accountKey, alias)
 	}); err != nil {
 		return fmt.Errorf("save git config: %w", err)
 	}
 	return nil
 }
 
-// SetAccountConfig commits the identity and credential helper under one Git
-// config lock so a failed write cannot leave them bound to different accounts.
-func (c *NativeClient) SetAccountConfig(ctx context.Context, scope Scope, identity Identity, command, accountKey string) error {
-	if strings.TrimSpace(command) == "" {
-		return errors.New("credential helper command is required")
+// BoundProfile reads the alias selected by gha use or clone in this scope.
+func (c *NativeClient) BoundProfile(scope Scope) (string, error) {
+	if scope == ScopeLocal {
+		_, _, found, err := c.repo()
+		if err != nil || !found {
+			return "", err
+		}
 	}
-	if strings.TrimSpace(accountKey) == "" {
-		return errors.New("credential account key is required")
+	file, err := c.loadConfig(scope)
+	if err != nil {
+		return "", err
 	}
-	if err := c.updateConfig(scope, func(file *gitConfig) {
-		file.setIdentity(identity)
-		file.setCredentialHelper(command, accountKey)
-	}); err != nil {
-		return fmt.Errorf("save git config: %w", err)
-	}
-	return nil
+	return file.get("gha.profile"), nil
 }
 
 // GetRemoteURL returns the first remote URL after the last empty URL entry.
@@ -190,7 +219,7 @@ func (c *NativeClient) GetRemoteURL(ctx context.Context, name string) (string, e
 	key := "remote." + strings.TrimSpace(name) + ".url"
 	values := file.getAll(key)
 	if file.hasConditionalIncludes() {
-		values, err = c.configValuesWithGit(ctx, ScopeLocal, key)
+		values, err = c.configValuesWithGit(ctx, ScopeLocal, "--get-all", key)
 		if err != nil {
 			return "", err
 		}
@@ -418,13 +447,13 @@ func xdgGlobalConfigPath(home string) string {
 // configValuesWithGit asks Git to resolve a key when the selected config tree
 // contains conditional includes. Git owns the full includeIf condition syntax,
 // including gitdir, worktree, onbranch, and hasconfig conditions.
-func (c *NativeClient) configValuesWithGit(ctx context.Context, scope Scope, key string) ([]string, error) {
+func (c *NativeClient) configValuesWithGit(ctx context.Context, scope Scope, operation, key string) ([]string, error) {
 	var args []string
 	switch scope {
 	case ScopeLocal:
-		args = []string{"config", "--local", "--includes", "--null", "--get-all", key}
+		args = []string{"config", "--local", "--includes", "--null", operation, key}
 	case ScopeGlobal:
-		args = []string{"config", "--global", "--includes", "--null", "--get-all", key}
+		args = []string{"config", "--global", "--includes", "--null", operation, key}
 	default:
 		return nil, fmt.Errorf("unsupported git scope %q", scope)
 	}
@@ -462,12 +491,6 @@ func firstRemoteURL(values []string) string {
 	return first
 }
 
-func lastValue(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	return values[len(values)-1]
-}
 func (c *NativeClient) updateConfig(scope Scope, update func(*gitConfig)) error {
 	path, err := c.configPath(scope)
 	if err != nil {
@@ -783,11 +806,16 @@ func (f *gitConfig) setIdentity(identity Identity) {
 	f.set("user.email", identity.Email)
 }
 
-func (f *gitConfig) setCredentialHelper(command, accountKey string) {
+func (f *gitConfig) setCredentialHelper(command, accountKey, alias string) {
 	// Reset helpers after all includes so an inherited account cannot win.
 	f.setMultiAfterIncludes("credential.helper", []string{"", strings.TrimSpace(command)})
 	f.removeAll("gha.account-key")
-	f.appendSection("gha", "account-key = "+quoteGitValue(strings.TrimSpace(accountKey)))
+	f.removeAll("gha.profile")
+	entries := []string{"account-key = " + quoteGitValue(strings.TrimSpace(accountKey))}
+	if alias != "" {
+		entries = append(entries, "profile = "+quoteGitValue(alias))
+	}
+	f.appendSection("gha", entries...)
 }
 
 func (f *gitConfig) lastIncludePathIndex() int {

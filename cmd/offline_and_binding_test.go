@@ -31,7 +31,7 @@ func TestAutoUsesDirectoryBindingWhenRemoteIsMissing(t *testing.T) {
 	g.remoteErr = errors.New("no origin")
 
 	out.Reset()
-	if err := newAutoCmd().RunE(newAutoCmd(), nil); err != nil {
+	if err := app.newAutoCmd().RunE(app.newAutoCmd(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "directory binding") {
@@ -43,15 +43,15 @@ func TestAutoUsesDirectoryBindingWhenRemoteIsMissing(t *testing.T) {
 	if err := store.SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := newAutoCmd().RunE(newAutoCmd(), nil); err == nil || !strings.Contains(err.Error(), "origin remote") {
+	if err := app.newAutoCmd().RunE(app.newAutoCmd(), nil); err == nil || !strings.Contains(err.Error(), "origin remote") {
 		t.Fatalf("missing remote error = %v", err)
 	}
 
 	// An explicit alias wins even without a remote.
-	if err := newAutoCmd().RunE(newAutoCmd(), nil); err == nil {
+	if err := app.newAutoCmd().RunE(app.newAutoCmd(), nil); err == nil {
 		t.Fatal("expected error without binding")
 	}
-	aliasCmd := newAutoCmd()
+	aliasCmd := app.newAutoCmd()
 	if err := aliasCmd.Flags().Set("alias", "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestAutoUsesDirectoryBindingWhenOwnerHasNoProfile(t *testing.T) {
 	// The remote owner has no configured profile, so the binding decides.
 	g.remote = "https://github.com/someone-else/repo.git"
 	out.Reset()
-	if err := newAutoCmd().RunE(newAutoCmd(), nil); err != nil {
+	if err := app.newAutoCmd().RunE(app.newAutoCmd(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "alice") && !strings.Contains(out.String(), "Alice") {
@@ -92,7 +92,7 @@ func TestAutoUsesDirectoryBindingWhenOwnerHasNoProfile(t *testing.T) {
 	}
 	g.remote = "https://github.com/someone-else/repo.git"
 	out.Reset()
-	if err := newAutoCmd().RunE(newAutoCmd(), nil); err != nil {
+	if err := app.newAutoCmd().RunE(app.newAutoCmd(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "someone-else") {
@@ -104,8 +104,8 @@ func TestAddDetectsProfileEmail(t *testing.T) {
 	store, _, gh, out := commandSetup(t)
 	gh.login = "added"
 	gh.profile = githubProfileFor("added", "Added User", "added@example.com")
-	deps.Stdin = strings.NewReader("added-alias\n\n")
-	add := newAddCmd()
+	app.deps.Stdin = strings.NewReader("added-alias\n\n")
+	add := app.newAddCmd()
 	if err := add.RunE(add, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -124,8 +124,8 @@ func TestAddDetectsProfileEmail(t *testing.T) {
 func TestAddFallsBackToLoginWhenProfileIsUnavailable(t *testing.T) {
 	store, _, gh, _ := commandSetup(t)
 	gh.profileErr = errors.New("profile unavailable")
-	deps.Stdin = strings.NewReader("plain\nPlain\nplain@example.com\n\n")
-	add := newAddCmd()
+	app.deps.Stdin = strings.NewReader("plain\nPlain\nplain@example.com\n\n")
+	add := app.newAddCmd()
 	if err := add.RunE(add, nil); err != nil {
 		t.Fatal(err)
 	}

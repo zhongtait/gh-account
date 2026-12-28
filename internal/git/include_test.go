@@ -317,3 +317,36 @@ func TestConditionalIncludesUseGitAndStayOverridden(t *testing.T) {
 		t.Fatalf("remote after write = %q, %v", remoteURL, err)
 	}
 }
+
+func BenchmarkConditionalIdentity(b *testing.B) {
+	root := b.TempDir()
+	if err := exec.Command("git", "init", "-q", root).Run(); err != nil {
+		b.Fatal(err)
+	}
+	path := filepath.Join(root, ".git", "config")
+	if err := os.WriteFile(path, []byte("[includeIf \"onbranch:never\"]\npath = other\n[user]\nname = Alice\nemail = alice@example.com\n"), 0600); err != nil {
+		b.Fatal(err)
+	}
+	client := NewNativeClient(root)
+	b.Run("two-queries", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := client.loadConfigResolved(ScopeLocal); err != nil {
+				b.Fatal(err)
+			}
+			for _, key := range []string{"user.name", "user.email"} {
+				values, err := client.configValuesWithGit(b.Context(), ScopeLocal, "--get-all", key)
+				if err != nil || len(values) == 0 {
+					b.Fatal(err)
+				}
+			}
+		}
+	})
+	b.Run("combined", func(b *testing.B) {
+		for b.Loop() {
+			identity, err := client.GetIdentity(b.Context(), ScopeLocal)
+			if err != nil || identity.Name != "Alice" || identity.Email != "alice@example.com" {
+				b.Fatal(identity, err)
+			}
+		}
+	})
+}

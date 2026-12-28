@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -259,5 +260,34 @@ func TestConcurrentAccountUpdatesPreserveAllEntries(t *testing.T) {
 	}
 	if len(file.Accounts) != count {
 		t.Fatalf("account count = %d, want %d", len(file.Accounts), count)
+	}
+}
+
+func TestAccountWritersAcrossProcesses(t *testing.T) {
+	if alias := os.Getenv("GHA_TEST_CHILD_ALIAS"); alias != "" {
+		store := NewStore(os.Getenv("GHA_TEST_CHILD_STORE"))
+		if err := store.UpsertAccount(alias, validAccount(alias)); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	store := NewStore(t.TempDir())
+	if err := store.EnsureInitialized(); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, alias := range []string{"one", "two", "three"} {
+		wg.Go(func() {
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAccountWritersAcrossProcesses$")
+			child.Env = append(os.Environ(), "GHA_TEST_CHILD_ALIAS="+alias, "GHA_TEST_CHILD_STORE="+store.Dir)
+			if output, err := child.CombinedOutput(); err != nil {
+				t.Errorf("%s: %s %v", alias, output, err)
+			}
+		})
+	}
+	wg.Wait()
+	aliases, err := store.ListAliases()
+	if err != nil || strings.Join(aliases, ",") != "one,three,two" {
+		t.Fatalf("aliases: %v %v", aliases, err)
 	}
 }

@@ -14,19 +14,19 @@ func TestUseCmdInteractive(t *testing.T) {
 
 	// 1. Uninitialized store error
 	uninitStore := config.NewStore(t.TempDir())
-	oldStore := deps.Store
-	deps.Store = uninitStore
-	useCmd := newUseCmd()
+	oldStore := app.deps.Store
+	app.deps.Store = uninitStore
+	useCmd := app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err == nil || !strings.Contains(err.Error(), "config not initialized") {
 		t.Fatalf("expected uninitialized error, got: %v", err)
 	}
-	deps.Store = oldStore
+	app.deps.Store = oldStore
 
 	// 2. Corrupt accounts.yaml returns error
 	if err := os.WriteFile(utils.AccountsPath(store.Dir), []byte("accounts: ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	useCmd = newUseCmd()
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err == nil {
 		t.Fatal("expected corrupt accounts error")
 	}
@@ -35,7 +35,7 @@ func TestUseCmdInteractive(t *testing.T) {
 	if err := store.SaveAccounts(config.DefaultAccounts()); err != nil {
 		t.Fatal(err)
 	}
-	useCmd = newUseCmd()
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err != nil {
 		t.Fatalf("expected success with no accounts, got: %v", err)
 	}
@@ -63,42 +63,42 @@ func TestUseCmdInteractive(t *testing.T) {
 	gh.host = "github.com"
 
 	// 4. User inputs EOF / empty string (cancelled)
-	deps.Stdin = strings.NewReader("")
-	useCmd = newUseCmd()
+	app.deps.Stdin = strings.NewReader("")
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err != nil {
 		t.Fatalf("expected nil on EOF cancel, got: %v", err)
 	}
 
-	deps.Stdin = strings.NewReader("   \n")
-	useCmd = newUseCmd()
+	app.deps.Stdin = strings.NewReader("   \n")
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err != nil {
 		t.Fatalf("expected nil on empty line cancel, got: %v", err)
 	}
 
 	// 5. User selects by number: "1" (alice)
-	deps.Stdin = strings.NewReader("1\n")
-	useCmd = newUseCmd()
+	app.deps.Stdin = strings.NewReader("1\n")
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err != nil {
 		t.Fatalf("expected switch by number 1 to succeed, got: %v", err)
 	}
 
 	// 6. User selects by number out of range: "99"
-	deps.Stdin = strings.NewReader("99\n")
-	useCmd = newUseCmd()
+	app.deps.Stdin = strings.NewReader("99\n")
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err == nil || !strings.Contains(err.Error(), "number out of range") {
 		t.Fatalf("expected number out of range error, got: %v", err)
 	}
 
 	// 7. User selects by alias directly: "bob"
-	deps.Stdin = strings.NewReader("bob\n")
-	useCmd = newUseCmd()
+	app.deps.Stdin = strings.NewReader("bob\n")
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err != nil {
 		t.Fatalf("expected switch by alias name to succeed, got: %v", err)
 	}
 
 	// 8. User enters invalid selection: "nonexistent"
-	deps.Stdin = strings.NewReader("nonexistent\n")
-	useCmd = newUseCmd()
+	app.deps.Stdin = strings.NewReader("nonexistent\n")
+	useCmd = app.newUseCmd()
 	if err := useCmd.RunE(useCmd, nil); err == nil || !strings.Contains(err.Error(), "account not found") {
 		t.Fatalf("expected account not found error, got: %v", err)
 	}

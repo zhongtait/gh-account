@@ -12,7 +12,7 @@ import (
 	"github.com/zhongtait/gh-account/internal/terminal"
 )
 
-func newLoginCmd() *cobra.Command {
+func (app *application) newLoginCmd() *cobra.Command {
 	var (
 		hostname  string
 		protocol  string
@@ -27,12 +27,12 @@ func newLoginCmd() *cobra.Command {
 		Use:               "login [alias]",
 		Short:             "Log in with GitHub OAuth or Personal Access Token and save the account profile",
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeAccountAliases,
+		ValidArgsFunction: app.completeAccountAliases,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := deps.Store.EnsureInitialized(); err != nil {
+			if err := app.deps.Store.EnsureInitialized(); err != nil {
 				return err
 			}
-			reader := bufio.NewReader(deps.Stdin)
+			reader := bufio.NewReader(app.deps.Stdin)
 
 			alias := ""
 			if len(args) == 1 {
@@ -42,7 +42,7 @@ func newLoginCmd() *cobra.Command {
 			existing := config.Account{}
 			hasExisting := false
 			if alias != "" {
-				if acc, err := deps.Store.GetAccount(alias); err == nil {
+				if acc, err := app.deps.Store.GetAccount(alias); err == nil {
 					existing = acc
 					hasExisting = true
 					if hostname == "github.com" && acc.Hostname != "" {
@@ -69,14 +69,14 @@ func newLoginCmd() *cobra.Command {
 
 			if token != "" || withToken {
 				if withToken && token == "" {
-					terminal.Info(deps.Stdout, "Enter Personal Access Token: ")
+					terminal.Info(app.deps.Stdout, "Enter Personal Access Token: ")
 					line, err := reader.ReadString('\n')
 					if err != nil && len(line) == 0 {
 						return fmt.Errorf("read token from stdin: %w", err)
 					}
 					token = strings.TrimSpace(line)
 				}
-				if tokenClient, ok := deps.GitHub.(github.TokenLoginClient); ok {
+				if tokenClient, ok := app.deps.GitHub.(github.TokenLoginClient); ok {
 					prof, err := tokenClient.LoginWithToken(ctx, hostname, token)
 					if err != nil {
 						return fmt.Errorf("GitHub token login failed: %w", err)
@@ -88,22 +88,22 @@ func newLoginCmd() *cobra.Command {
 				}
 			} else {
 				if scopes != "" {
-					if scopesClient, ok := deps.GitHub.(github.ScopesClient); ok {
+					if scopesClient, ok := app.deps.GitHub.(github.ScopesClient); ok {
 						scopesClient.SetScopes(scopes)
 					}
 				}
-				if err := ensureOAuthClientID(reader); err != nil {
+				if err := app.ensureOAuthClientID(reader); err != nil {
 					return err
 				}
-				if err := deps.GitHub.Login(ctx, hostname, protocol); err != nil {
+				if err := app.deps.GitHub.Login(ctx, hostname, protocol); err != nil {
 					return fmt.Errorf("GitHub OAuth login failed: %w", err)
 				}
 				var err error
-				loginName, err = deps.GitHub.CurrentLogin(ctx)
+				loginName, err = app.deps.GitHub.CurrentLogin(ctx)
 				if err != nil {
 					return fmt.Errorf("login succeeded but failed to read active GitHub user: %w", err)
 				}
-				if profileClient, ok := deps.GitHub.(github.ProfileClient); ok {
+				if profileClient, ok := app.deps.GitHub.(github.ProfileClient); ok {
 					if prof, err := profileClient.CurrentProfile(ctx); err == nil {
 						detectedProfile = prof
 					}
@@ -132,10 +132,10 @@ func newLoginCmd() *cobra.Command {
 				defaultEmail := existing.Email
 				if defaultEmail == "" && detectedProfile.Email != "" {
 					defaultEmail = detectedProfile.Email
-					terminal.Info(deps.Stdout, "Detected GitHub email: %s", terminal.Bold(defaultEmail))
+					terminal.Info(app.deps.Stdout, "Detected GitHub email: %s", terminal.Bold(defaultEmail))
 				}
 				var err error
-				email, err = readValue(reader, "Email", defaultEmail)
+				email, err = app.readValue(reader, "Email", defaultEmail)
 				if err != nil {
 					return err
 				}
@@ -151,27 +151,27 @@ func newLoginCmd() *cobra.Command {
 				Email:    email,
 				Protocol: protocol,
 			}
-			if err := deps.Store.UpsertAccount(alias, account); err != nil {
+			if err := app.saveLoginProfile(alias, account); err != nil {
 				return err
 			}
 
 			if hasExisting {
-				terminal.Success(deps.Stdout, "Logged in and updated account %s", terminal.Bold(alias))
+				terminal.Success(app.deps.Stdout, "Logged in and updated account %s", terminal.Bold(alias))
 			} else {
-				terminal.Success(deps.Stdout, "Logged in and saved account %s", terminal.Bold(alias))
+				terminal.Success(app.deps.Stdout, "Logged in and saved account %s", terminal.Bold(alias))
 			}
-			terminal.Info(deps.Stdout, "login=%s git_name=%s email=%s protocol=%s", account.Login, account.GitName, account.Email, account.Protocol)
+			terminal.Info(app.deps.Stdout, "login=%s git_name=%s email=%s protocol=%s", account.Login, account.GitName, account.Email, account.Protocol)
 
-			if inspector, ok := deps.GitHub.(github.TokenInspector); ok {
+			if inspector, ok := app.deps.GitHub.(github.TokenInspector); ok {
 				var tokenToCheck string
 				if token != "" {
 					tokenToCheck = token
-				} else if cred, found, err := deps.Store.GetCredential(hostname, loginName); err == nil && found {
+				} else if cred, found, err := app.deps.Store.GetCredential(hostname, loginName); err == nil && found {
 					tokenToCheck = cred.AccessToken
 				}
 				if tokenToCheck != "" {
 					if info, err := inspector.InspectToken(ctx, hostname, tokenToCheck); err == nil && len(info.Scopes) > 0 {
-						terminal.Info(deps.Stdout, "Scopes: %s", strings.Join(info.Scopes, ", "))
+						terminal.Info(app.deps.Stdout, "Scopes: %s", strings.Join(info.Scopes, ", "))
 						hasWorkflow := false
 						hasReadOrg := false
 						for _, s := range info.Scopes {
@@ -183,10 +183,10 @@ func newLoginCmd() *cobra.Command {
 							}
 						}
 						if !hasWorkflow {
-							terminal.Warn(deps.Stdout, "⚠ workflow scope missing (pushing .github/workflows/*.yml may fail)")
+							terminal.Warn(app.deps.Stdout, "⚠ workflow scope missing (pushing .github/workflows/*.yml may fail)")
 						}
 						if !hasReadOrg {
-							terminal.Warn(deps.Stdout, "⚠ read:org scope missing (viewing PR comments or org items may fail)")
+							terminal.Warn(app.deps.Stdout, "⚠ read:org scope missing (viewing PR comments or org items may fail)")
 						}
 					}
 				}

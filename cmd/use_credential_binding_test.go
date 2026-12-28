@@ -47,7 +47,7 @@ func TestUseChangesActiveCredentialOnlyAfterGitSucceeds(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			deps.GitHub = github.NewOAuthClient(store, out, "")
+			app.deps.GitHub = github.NewOAuthClient(store, out, "")
 			client.isRepo, client.isRepoErr = tc.isRepo, tc.repoErr
 			client.setHelper, client.setIdentityErr = tc.helperErr, tc.identityErr
 			if tc.lockedRepo {
@@ -58,9 +58,9 @@ func TestUseChangesActiveCredentialOnlyAfterGitSucceeds(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(root, ".git", "config.lock"), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				deps.Git = git.NewNativeClient(root)
+				app.deps.Git = git.NewNativeClient(root)
 			}
-			err := runCommand(t, newUseCmd(), "work")
+			err := runCommand(t, app.newUseCmd(), "work")
 			wantActive := "github.com|work"
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -119,11 +119,11 @@ func TestUseSSHProfileRefreshesCredentialBinding(t *testing.T) {
 				t.Fatal(err)
 			}
 			client := git.NewNativeClient(root)
-			deps.Git = client
+			app.deps.Git = client
 			if err := client.SetCredentialHelper(context.Background(), tc.scope, "old-helper", "github.com|old"); err != nil {
 				t.Fatal(err)
 			}
-			if err := runCommand(t, newUseCmd(), "sshacc"); err != nil {
+			if err := runCommand(t, app.newUseCmd(), "sshacc"); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(configPath)
@@ -137,5 +137,65 @@ func TestUseSSHProfileRefreshesCredentialBinding(t *testing.T) {
 				t.Fatalf("remote unexpectedly changed: %q, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestUseRestoresLoginOnGitFailure(t *testing.T) {
+	store, _, _, out := commandSetup(t)
+	app.deps.GitHub = github.NewOAuthClient(store, out, "id")
+	saveLogoutCredentials(t, store, "github.com|one")
+	account := addAlice(t, store)
+	account.Login = "two"
+	if err := store.UpsertAccount("work", account); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveConfig(config.ConfigFile{DefaultScope: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	app.deps.Git = git.NewNativeClient(root)
+	assertActive := func(want string) {
+		t.Helper()
+		auth, err := store.LoadAuth()
+		if err != nil || auth.Active != want {
+			t.Fatalf("active = %q, want %q, err = %v", auth.Active, want, err)
+		}
+	}
+	if err := runCommand(t, app.newUseCmd(), "work"); err == nil || !strings.Contains(err.Error(), "not inside") {
+		t.Fatal(err)
+	}
+	assertActive("github.com|one")
+	dir := filepath.Join(root, ".git")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(dir, "config.lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(t, app.newUseCmd(), "work"); err == nil || !strings.Contains(err.Error(), "lock") {
+		t.Fatal(err)
+	}
+	assertActive("github.com|one")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(t, app.newUseCmd(), "alice"); err == nil {
+		t.Fatal("missing login accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected config after failed switch: %v", err)
+	}
+	if err := runCommand(t, app.newUseCmd(), "alice", "--git-only"); err != nil {
+		t.Fatal(err)
+	}
+	assertActive("github.com|one")
+	if err := runCommand(t, app.newUseCmd(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	assertActive("github.com|two")
+	data, err := os.ReadFile(filepath.Join(dir, "config"))
+	if err != nil || !strings.Contains(string(data), "github.com|two") || !strings.Contains(string(data), account.Email) {
+		t.Fatalf("incomplete profile: %s, %v", data, err)
 	}
 }

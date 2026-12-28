@@ -209,6 +209,26 @@ directories:
 
 重写 remote URL（`gha use --update-remote` 或 `update_remote: true`）需要 Git 2.46+。程序在所有 include 之后清空旧 URL 列表，再写入选定地址，避免继承的旧地址成为额外推送目标。显式设置的 `remote.<name>.pushurl` 会保留。旧版 Git 会在写入 remote 配置前被拒绝。
 
+### 切换账号与脚本调用
+
+用 `gha use <alias>` 切换已登录账号。手动添加的账号可以用 `gha use <alias> --git-only` 更新 Git 提交身份和 HTTPS 凭据绑定，保留当前 OAuth 登录。Git 身份和凭据绑定一次写入。写入失败时，gha 会尝试恢复原来的 OAuth 账号和切换历史。可选的远程地址改写在切换后单独执行，失败时会显示警告。
+
+```bash
+gha use work --dry-run --update-remote
+gha use work
+gha use -
+gha list --json
+gha current --json
+gha status --json
+gha doctor --json
+```
+
+`--dry-run` 预览作用域、提交身份、凭据绑定和计划中的 origin 改动。`gha use -` 在当前配置目录最近使用的两个 OAuth 账号配置之间切换。预览和 `--git-only` 都会保留原来的切换历史。
+
+同一主机和登录名对应多个别名时，`gha current` 列出全部匹配项。`gha sync` 优先使用当前 Git 作用域绑定的别名，其次使用匹配的目录绑定。仍有歧义时，可用 `gha use <alias>` 或 `gha clone <repo> -a <alias>` 指定别名。
+
+JSON 写入标准输出。`list` 和 `current` 显示本地凭据状态，`status` 和 `doctor` 会访问 GitHub 验证登录。诊断失败时仍可读取 JSON 报告。退出码 0 表示成功，1 表示一般错误，2 表示账号有歧义，3 表示缺少 OAuth 凭据。透传的 Git 和 gh 命令沿用子进程退出码。
+
 ## 常用命令
 
 | 命令 | 作用 |
@@ -216,13 +236,13 @@ directories:
 | `gha init` | 创建配置目录和默认文件 |
 | `gha add` | 新增账号 |
 | `gha list` | 列出账号 |
-| `gha use [alias]` | 切换账号并同步 Git 身份（未指定参数时交互式选择，别名 `switch`） |
+| `gha use [alias\|-]` | 切换账号并同步 Git 身份（未指定参数时交互式选择，别名 `switch`） |
 | `gha current` | 查看当前账号、Git 和 remote 状态（别名 `whoami`） |
 | `gha status` | 查看当前账号在 GitHub 服务器端的登录状态 |
 | `gha git <command...>` / `gha <git-command>` | Git 原生命令透明代理（`gha push` 等同于 `gha git push`，支持 `-a`/`--account` 指定临时账号） |
 | `gha git clone <repo>` | Git 兼容克隆，等同于 `gha clone` |
 | `gha token [alias]` | 查看、复制或检验 Token（支持 `-c` 复制剪贴板，`--check`/`--scopes` 校验有效性与权限作用域） |
-| `gha gh <command...>` | GitHub CLI 深度集成：执行 `gh` 命令时自动注入对应账号的 `GH_TOKEN` 与 `GH_HOST` |
+| `gha gh <command...>` | 为 GitHub CLI 设置 `GH_HOST` 和对应凭据。github.com 和 `*.ghe.com` 使用 `GH_TOKEN`，Enterprise Server 使用 `GH_ENTERPRISE_TOKEN` |
 | `gha pr` / `gha issue` / `gha run` / `gha api` | GitHub CLI 快捷指令透传（自动注入当前激活账号凭据） |
 | `gha open [alias]` | 在浏览器中打开当前仓库或账号主页（支持 `--pr`, `--issues`, `--actions`，别名 `browse`） |
 | `gha doctor` | 检查 Git、配置和 OAuth 登录状态 |

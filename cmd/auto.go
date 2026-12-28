@@ -7,12 +7,13 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/zhongtait/gh-account/internal/config"
+	"github.com/zhongtait/gh-account/internal/git"
 	"github.com/zhongtait/gh-account/internal/github"
 	"github.com/zhongtait/gh-account/internal/remote"
 	"github.com/zhongtait/gh-account/internal/terminal"
 )
 
-func newAutoCmd() *cobra.Command {
+func (app *application) newAutoCmd() *cobra.Command {
 	var (
 		alias    string
 		login    string
@@ -25,7 +26,7 @@ func newAutoCmd() *cobra.Command {
 		Use:   "auto [flags]",
 		Short: "Automatically sync identity from the current GitHub repository",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireInitialized(); err != nil {
+			if err := app.requireInitialized(); err != nil {
 				return err
 			}
 
@@ -35,17 +36,17 @@ func newAutoCmd() *cobra.Command {
 				cwd = wd
 			}
 
-			remoteURL, err := deps.Git.GetRemoteURL(ctx, "origin")
+			remoteURL, err := app.deps.Git.GetRemoteURL(ctx, "origin")
 			if err != nil {
 				// No origin remote: fall back to an explicit --alias or a
 				// configured directory binding so `gha auto` still selects an
 				// account for a workspace that has no remote yet.
 				if alias != "" {
-					return runUseForAuto(cmd, alias)
+					return app.runUseForAuto(cmd, alias)
 				}
-				if boundAlias, _, found, matchErr := deps.Store.MatchDirectory(cwd); matchErr == nil && found {
-					terminal.Info(deps.Stdout, "No origin remote; using directory binding for %s", terminal.Bold(boundAlias))
-					return runUseForAuto(cmd, boundAlias)
+				if boundAlias, _, found, matchErr := app.deps.Store.MatchDirectory(cwd); matchErr == nil && found {
+					terminal.Info(app.deps.Stdout, "No origin remote; using directory binding for %s", terminal.Bold(boundAlias))
+					return app.runUseForAuto(cmd, boundAlias)
 				}
 				return fmt.Errorf("unable to read origin remote: %w", err)
 			}
@@ -54,7 +55,7 @@ func newAutoCmd() *cobra.Command {
 				return fmt.Errorf("origin is not a supported GitHub remote: %w", err)
 			}
 
-			accountAlias, account, found, err := accountForRemote(info, alias)
+			accountAlias, account, found, err := app.accountForRemote(info, alias)
 			if err != nil {
 				return err
 			}
@@ -62,9 +63,9 @@ func newAutoCmd() *cobra.Command {
 				// A directory binding is an explicit per-workspace choice, so
 				// let it win over the manual-entry prompt when the remote
 				// owner has no configured profile.
-				if boundAlias, _, matched, matchErr := deps.Store.MatchDirectory(cwd); matchErr == nil && matched {
+				if boundAlias, _, matched, matchErr := app.deps.Store.MatchDirectory(cwd); matchErr == nil && matched {
 					accountAlias = boundAlias
-					if bound, accErr := deps.Store.GetAccount(boundAlias); accErr == nil {
+					if bound, accErr := app.deps.Store.GetAccount(boundAlias); accErr == nil {
 						account = bound
 						found = true
 					}
@@ -72,7 +73,7 @@ func newAutoCmd() *cobra.Command {
 			}
 			loggedIn := false
 			if found {
-				checker, ok := deps.GitHub.(github.CredentialChecker)
+				checker, ok := app.deps.GitHub.(github.CredentialChecker)
 				if ok {
 					loggedIn, err = checker.HasCredential(ctx, account.Login, account.Hostname)
 					if err != nil {
@@ -83,36 +84,36 @@ func newAutoCmd() *cobra.Command {
 
 			if !found || !loggedIn {
 				if found {
-					terminal.Warn(deps.Stdout, "No local OAuth credential for %s/%s; enter account details manually", info.Host, info.Owner)
+					terminal.Warn(app.deps.Stdout, "No local OAuth credential for %s/%s; enter account details manually", info.Host, info.Owner)
 				} else {
-					terminal.Warn(deps.Stdout, "No configured account matches %s/%s; enter account details manually", info.Host, info.Owner)
+					terminal.Warn(app.deps.Stdout, "No configured account matches %s/%s; enter account details manually", info.Host, info.Owner)
 				}
-				reader := bufio.NewReader(deps.Stdin)
-				choice, err := promptAutoChoice(reader)
+				reader := bufio.NewReader(app.deps.Stdin)
+				choice, err := app.promptAutoChoice(reader)
 				if err != nil {
 					return err
 				}
 				if choice == "1" {
-					accountAlias, err = runLoginForAuto(cmd, info, reader)
+					accountAlias, err = app.runLoginForAuto(cmd, info, reader)
 					if err != nil {
 						return err
 					}
-					return runUseForAuto(cmd, accountAlias)
+					return app.runUseForAuto(cmd, accountAlias)
 				}
 				if choice != "2" {
 					return fmt.Errorf("invalid choice %q; expected 1 or 2", choice)
 				}
-				accountAlias, account, err = promptAutoAccount(reader, info, accountAlias, account, alias, login, gitName, email, protocol)
+				accountAlias, account, err = app.promptAutoAccount(reader, info, accountAlias, account, alias, login, gitName, email, protocol)
 				if err != nil {
 					return err
 				}
-				if err := deps.Store.UpsertAccount(accountAlias, account); err != nil {
+				if err := app.deps.Store.UpsertAccount(accountAlias, account); err != nil {
 					return err
 				}
-				terminal.Success(deps.Stdout, "Saved account %s", terminal.Bold(accountAlias))
+				terminal.Success(app.deps.Stdout, "Saved account %s", terminal.Bold(accountAlias))
 			}
 
-			return runUseForAuto(cmd, accountAlias)
+			return app.runUseForAuto(cmd, accountAlias)
 		},
 	}
 
@@ -124,10 +125,10 @@ func newAutoCmd() *cobra.Command {
 	return cmd
 }
 
-func promptAutoChoice(reader *bufio.Reader) (string, error) {
-	fmt.Fprintln(deps.Stdout, "1) Login with GitHub OAuth (gha login)")
-	fmt.Fprintln(deps.Stdout, "2) Enter account details manually")
-	fmt.Fprint(deps.Stdout, "Choose [1/2]: ")
+func (app *application) promptAutoChoice(reader *bufio.Reader) (string, error) {
+	fmt.Fprintln(app.deps.Stdout, "1) Login with GitHub OAuth (gha login)")
+	fmt.Fprintln(app.deps.Stdout, "2) Enter account details manually")
+	fmt.Fprint(app.deps.Stdout, "Choose [1/2]: ")
 	line, err := reader.ReadString('\n')
 	if err != nil && len(line) == 0 {
 		return "", err
@@ -139,15 +140,15 @@ func promptAutoChoice(reader *bufio.Reader) (string, error) {
 	return choice, nil
 }
 
-func runLoginForAuto(cmd *cobra.Command, info remote.Info, reader *bufio.Reader) (string, error) {
-	previousStdin := deps.Stdin
-	deps.Stdin = reader
-	defer func() { deps.Stdin = previousStdin }()
-	loginCmd := newLoginCmd()
+func (app *application) runLoginForAuto(cmd *cobra.Command, info remote.Info, reader *bufio.Reader) (string, error) {
+	previousStdin := app.deps.Stdin
+	app.deps.Stdin = reader
+	defer func() { app.deps.Stdin = previousStdin }()
+	loginCmd := app.newLoginCmd()
 	loginCmd.SetContext(commandContext(cmd))
 	loginCmd.SetIn(reader)
-	loginCmd.SetOut(deps.Stdout)
-	loginCmd.SetErr(deps.Stderr)
+	loginCmd.SetOut(app.deps.Stdout)
+	loginCmd.SetErr(app.deps.Stderr)
 	_ = loginCmd.Flags().Set("hostname", info.Host)
 	if protocol := remote.AccountProtocol(info.Protocol); protocol != "" {
 		_ = loginCmd.Flags().Set("protocol", protocol)
@@ -156,24 +157,15 @@ func runLoginForAuto(cmd *cobra.Command, info remote.Info, reader *bufio.Reader)
 		return "", err
 	}
 
-	login, hostname, err := currentGitHubIdentity(commandContext(cmd))
+	login, hostname, err := app.currentGitHubIdentity(commandContext(cmd))
 	if err != nil {
 		return "", fmt.Errorf("login succeeded but active GitHub account is unavailable: %w", err)
 	}
-	file, err := deps.Store.LoadAccounts()
-	if err != nil {
-		return "", err
-	}
-	for alias, account := range file.Accounts {
-		if sameGitHubAccount(login, hostname, account.Login, account.Hostname) {
-			return alias, nil
-		}
-	}
-	return "", fmt.Errorf("login succeeded for %s, but no account profile was saved", login)
+	return app.savedLoginAlias(login, hostname, suggestAlias(login))
 }
 
-func accountForRemote(info remote.Info, preferredAlias string) (string, config.Account, bool, error) {
-	file, err := deps.Store.LoadAccounts()
+func (app *application) accountForRemote(info remote.Info, preferredAlias string) (string, config.Account, bool, error) {
+	file, err := app.deps.Store.LoadAccounts()
 	if err != nil {
 		return "", config.Account{}, false, err
 	}
@@ -182,31 +174,32 @@ func accountForRemote(info remote.Info, preferredAlias string) (string, config.A
 			return preferredAlias, candidate, true, nil
 		}
 	}
-	var (
-		matchedAlias string
-		matched      config.Account
-	)
-	for candidateAlias, candidate := range file.Accounts {
-		if !sameGitHubAccount(info.Owner, info.Host, candidate.Login, candidate.Hostname) {
-			continue
+	aliases := matchingAliases(file.Accounts, info.Owner, info.Host)
+	switch len(aliases) {
+	case 0:
+		return "", config.Account{}, false, nil
+	case 1:
+		return aliases[0], file.Accounts[aliases[0]], true, nil
+	default:
+		alias, err := app.resolveAlias(aliases, git.ScopeLocal)
+		if err != nil {
+			return "", config.Account{}, false, err
 		}
-		if matchedAlias != "" {
-			return "", config.Account{}, false, fmt.Errorf("multiple accounts match %s/%s; use --alias to specify one", info.Host, info.Owner)
+		if alias != "" {
+			return alias, file.Accounts[alias], true, nil
 		}
-		matchedAlias = candidateAlias
-		matched = candidate
+		return "", config.Account{}, false, fmt.Errorf("%w match %s/%s; use --alias to specify one", ErrAmbiguousAccount, info.Host, info.Owner)
 	}
-	return matchedAlias, matched, matchedAlias != "", nil
 }
 
-func promptAutoAccount(reader *bufio.Reader, info remote.Info, existingAlias string, existing config.Account, aliasFlag, loginFlag, gitNameFlag, emailFlag, protocolFlag string) (string, config.Account, error) {
+func (app *application) promptAutoAccount(reader *bufio.Reader, info remote.Info, existingAlias string, existing config.Account, aliasFlag, loginFlag, gitNameFlag, emailFlag, protocolFlag string) (string, config.Account, error) {
 	loginDefault := info.Owner
 	if existing.Login != "" {
 		loginDefault = existing.Login
 	}
 	login := loginFlag
 	if login == "" {
-		login = promptWithDefault(reader, "GitHub Login", loginDefault)
+		login = app.promptWithDefault(reader, "GitHub Login", loginDefault)
 	}
 	if strings.TrimSpace(login) == "" {
 		return "", config.Account{}, fmt.Errorf("GitHub login is required")
@@ -218,7 +211,7 @@ func promptAutoAccount(reader *bufio.Reader, info remote.Info, existingAlias str
 	}
 	accountAlias := aliasFlag
 	if accountAlias == "" {
-		accountAlias = promptWithDefault(reader, "Alias", aliasDefault)
+		accountAlias = app.promptWithDefault(reader, "Alias", aliasDefault)
 	}
 	if strings.TrimSpace(accountAlias) == "" {
 		return "", config.Account{}, fmt.Errorf("alias is required")
@@ -230,7 +223,7 @@ func promptAutoAccount(reader *bufio.Reader, info remote.Info, existingAlias str
 	}
 	gitName := gitNameFlag
 	if gitName == "" {
-		gitName = promptWithDefault(reader, "Git Name", gitNameDefault)
+		gitName = app.promptWithDefault(reader, "Git Name", gitNameDefault)
 	}
 
 	email := emailFlag
@@ -238,7 +231,7 @@ func promptAutoAccount(reader *bufio.Reader, info remote.Info, existingAlias str
 		email = existing.Email
 	}
 	if email == "" {
-		email = promptWithDefault(reader, "Email", "")
+		email = app.promptWithDefault(reader, "Email", "")
 	}
 
 	protocolDefault := remote.AccountProtocol(info.Protocol)
@@ -250,7 +243,7 @@ func promptAutoAccount(reader *bufio.Reader, info remote.Info, existingAlias str
 	}
 	protocol := protocolFlag
 	if protocol == "" {
-		protocol = promptWithDefault(reader, "Protocol [https/ssh]", protocolDefault)
+		protocol = app.promptWithDefault(reader, "Protocol [https/ssh]", protocolDefault)
 	}
 	if normalized := remote.AccountProtocol(protocol); normalized != "" {
 		protocol = normalized
@@ -265,11 +258,11 @@ func promptAutoAccount(reader *bufio.Reader, info remote.Info, existingAlias str
 	}, nil
 }
 
-func promptWithDefault(reader *bufio.Reader, label, defaultValue string) string {
+func (app *application) promptWithDefault(reader *bufio.Reader, label, defaultValue string) string {
 	if defaultValue == "" {
-		fmt.Fprintf(deps.Stdout, "%s: ", label)
+		fmt.Fprintf(app.deps.Stdout, "%s: ", label)
 	} else {
-		fmt.Fprintf(deps.Stdout, "%s [%s]: ", label, defaultValue)
+		fmt.Fprintf(app.deps.Stdout, "%s [%s]: ", label, defaultValue)
 	}
 	line, err := reader.ReadString('\n')
 	if err != nil && len(line) == 0 {
@@ -282,10 +275,10 @@ func promptWithDefault(reader *bufio.Reader, label, defaultValue string) string 
 	return line
 }
 
-func runUseForAuto(cmd *cobra.Command, alias string) error {
-	useCmd := newUseCmd()
+func (app *application) runUseForAuto(cmd *cobra.Command, alias string) error {
+	useCmd := app.useCommand(true)
 	useCmd.SetContext(commandContext(cmd))
-	useCmd.SetOut(deps.Stdout)
-	useCmd.SetErr(deps.Stderr)
+	useCmd.SetOut(app.deps.Stdout)
+	useCmd.SetErr(app.deps.Stderr)
 	return useCmd.RunE(useCmd, []string{alias})
 }

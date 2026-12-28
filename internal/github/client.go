@@ -177,12 +177,17 @@ func (c *OAuthClient) LocalIdentity(ctx context.Context) (string, string, error)
 	if err != nil {
 		return "", "", fmt.Errorf("load auth: %w", err)
 	}
+	return LocalIdentityFromAuth(auth)
+}
+
+// LocalIdentityFromAuth resolves the active identity from an already loaded snapshot.
+func LocalIdentityFromAuth(auth config.AuthFile) (string, string, error) {
 	if auth.Active == "" {
-		return "", "", errors.New("no active GitHub OAuth account; run gha login")
+		return "", "", fmt.Errorf("%w: no active GitHub OAuth account; run gha login", ErrNoCredential)
 	}
 	credential, ok := auth.Credentials[auth.Active]
 	if !ok || strings.TrimSpace(credential.AccessToken) == "" {
-		return "", "", errors.New("active GitHub OAuth credential is missing; run gha login")
+		return "", "", fmt.Errorf("%w: active GitHub OAuth credential is missing; run gha login", ErrNoCredential)
 	}
 	login := strings.TrimSpace(credential.Login)
 	if login == "" {
@@ -199,11 +204,11 @@ func (c *OAuthClient) CurrentIdentity(ctx context.Context) (string, string, erro
 		return "", "", fmt.Errorf("load auth: %w", err)
 	}
 	if auth.Active == "" {
-		return "", "", errors.New("no active GitHub OAuth account; run gha login")
+		return "", "", fmt.Errorf("%w: no active GitHub OAuth account; run gha login", ErrNoCredential)
 	}
 	credential, ok := auth.Credentials[auth.Active]
 	if !ok || strings.TrimSpace(credential.AccessToken) == "" {
-		return "", "", errors.New("active GitHub OAuth credential is missing; run gha login")
+		return "", "", fmt.Errorf("%w: active GitHub OAuth credential is missing; run gha login", ErrNoCredential)
 	}
 	user, err := c.getUser(ctx, credential)
 	if err != nil {
@@ -220,49 +225,59 @@ func (c *OAuthClient) SwitchUser(ctx context.Context, login string) error {
 // SwitchUserAtHost makes a credential active, disambiguating accounts that
 // use the same login on different GitHub hosts.
 func (c *OAuthClient) SwitchUserAtHost(ctx context.Context, login string, hostname string) error {
+	return c.SwitchAndApply(login, hostname, "", false, func() error { return nil })
+}
+
+// ErrNoCredential identifies a profile without a stored login.
+var ErrNoCredential = errors.New("no OAuth credential")
+
+// SwitchAndApply restores the active login when applying the Git profile fails.
+func (c *OAuthClient) SwitchAndApply(login, hostname, alias string, previous bool, apply func() error) error {
+	return c.Store.SwitchActive(alias, func(auth config.AuthFile) (string, error) {
+		match, err := SelectionKey(auth, login, hostname)
+		if err != nil {
+			return "", err
+		}
+		if previous && (auth.Previous != match || (auth.PreviousAlias != "" && auth.PreviousAlias != alias)) {
+			return "", errors.New("previous account changed; retry gha use -")
+		}
+		return match, nil
+	}, apply)
+}
+
+// SelectionKey validates the same local credential for previews and switches.
+func SelectionKey(auth config.AuthFile, login, hostname string) (string, error) {
 	login = strings.TrimSpace(login)
 	if login == "" {
-		return errors.New("login is required")
+		return "", errors.New("login is required")
 	}
 	hostname = strings.TrimSpace(hostname)
 	if hostname != "" {
 		hostname = normalizeHostname(hostname)
 	}
-	var updateErr error
-	err := c.Store.UpdateAuth(func(auth *config.AuthFile) error {
-		var match string
-		for key, credential := range auth.Credentials {
-			if !strings.EqualFold(credential.Login, login) {
-				continue
-			}
-			// LoadAuth retains undecryptable entries so a later login can
-			// repair them, but they must not be selectable as active.
-			if strings.TrimSpace(credential.AccessToken) == "" {
-				continue
-			}
-			if hostname != "" && !strings.EqualFold(normalizeHostname(credential.Hostname), hostname) {
-				continue
-			}
-			if match != "" {
-				updateErr = fmt.Errorf("multiple OAuth credentials found for %q; specify its GitHub host", login)
-				return updateErr
-			}
-			match = key
+
+	var match string
+	for key, credential := range auth.Credentials {
+		if !strings.EqualFold(credential.Login, login) {
+			continue
 		}
-		if match == "" {
-			updateErr = fmt.Errorf("no OAuth credential found for GitHub account %q; run gha login", login)
-			return updateErr
+		// LoadAuth retains undecryptable entries so a later login can
+		// repair them, but they must not be selectable as active.
+		if strings.TrimSpace(credential.AccessToken) == "" {
+			continue
 		}
-		auth.Active = match
-		return nil
-	})
-	if err != nil {
-		if updateErr != nil {
-			return updateErr
+		if hostname != "" && !strings.EqualFold(normalizeHostname(credential.Hostname), hostname) {
+			continue
 		}
-		return fmt.Errorf("save auth: %w", err)
+		if match != "" {
+			return "", fmt.Errorf("multiple OAuth credentials found for %q; specify its GitHub host", login)
+		}
+		match = key
 	}
-	return nil
+	if match == "" {
+		return "", fmt.Errorf("%w found for GitHub account %q; run gha login", ErrNoCredential, login)
+	}
+	return match, nil
 }
 
 // HasCredential reports whether the requested account has been authenticated
@@ -278,16 +293,11 @@ func (c *OAuthClient) HasCredential(ctx context.Context, login string, hostname 
 // Status returns a safe, human-readable authentication status without
 // including access tokens.
 func (c *OAuthClient) Status(ctx context.Context) (string, error) {
-	login, err := c.CurrentLogin(ctx)
+	login, host, err := c.CurrentIdentity(ctx)
 	if err != nil {
 		return "", fmt.Errorf("get current login: %w", err)
 	}
-	auth, err := c.Store.LoadAuth()
-	if err != nil {
-		return "", fmt.Errorf("load auth: %w", err)
-	}
-	credential := auth.Credentials[auth.Active]
-	return fmt.Sprintf("Logged in to %s account %s (gha OAuth)", credential.Hostname, login), nil
+	return fmt.Sprintf("Logged in to %s account %s (gha OAuth)", host, login), nil
 }
 
 // Login authenticates with GitHub's OAuth Device Flow and stores the token.
@@ -343,7 +353,7 @@ func (c *OAuthClient) Login(ctx context.Context, hostname string, gitProtocol st
 	key := credentialKey(hostname, token.Login)
 	if err := c.Store.UpdateAuth(func(auth *config.AuthFile) error {
 		auth.Credentials[key] = credential
-		auth.Active = key
+		auth.Activate(key, "")
 		return nil
 	}); err != nil {
 		return fmt.Errorf("save GitHub OAuth credential: %w", err)
@@ -367,10 +377,7 @@ func (c *OAuthClient) Logout(ctx context.Context, login string, hostname string)
 			if login != "" && !strings.EqualFold(credential.Login, login) {
 				continue
 			}
-			delete(auth.Credentials, key)
-			if auth.Active == key {
-				auth.Active = ""
-			}
+			auth.RemoveCredential(key)
 			return nil
 		}
 		if login == "" {
@@ -390,10 +397,7 @@ func (c *OAuthClient) LogoutAll(ctx context.Context, hostname string) (int, erro
 			if !strings.EqualFold(normalizeHostname(credential.Hostname), hostname) {
 				continue
 			}
-			delete(auth.Credentials, key)
-			if auth.Active == key {
-				auth.Active = ""
-			}
+			auth.RemoveCredential(key)
 			removed++
 		}
 		if removed == 0 {
@@ -547,7 +551,7 @@ func (c *OAuthClient) LoginWithToken(ctx context.Context, hostname string, token
 	}
 	if err := c.Store.UpdateAuth(func(auth *config.AuthFile) error {
 		auth.Credentials[key] = credential
-		auth.Active = key
+		auth.Activate(key, "")
 		return nil
 	}); err != nil {
 		return UserProfile{}, fmt.Errorf("save GitHub credential: %w", err)

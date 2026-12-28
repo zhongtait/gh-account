@@ -12,6 +12,7 @@ import (
 	"github.com/zhongtait/gh-account/internal/config"
 	"github.com/zhongtait/gh-account/internal/git"
 	"github.com/zhongtait/gh-account/internal/github"
+	"github.com/zhongtait/gh-account/internal/remote"
 	"github.com/zhongtait/gh-account/internal/terminal"
 	"github.com/zhongtait/gh-account/internal/utils"
 )
@@ -26,17 +27,34 @@ type Dependencies struct {
 	Stdin  io.Reader
 }
 
+// Each invocation owns its services, persistent flags and command hooks.
+type application struct {
+	deps                        Dependencies
+	flagConfigDir, flagClientID string
+	flagNoBrowser               bool
+	cloneCustomDest             string
+	cloneSelectAccount          func(context.Context, *cobra.Command, remote.Info, string, bool) (string, config.Account, error)
+	cloneRun                    func(context.Context, string, remote.Info, config.Account) error
+	cloneDestinationFor         func(string, remote.Info) (string, error)
+	cloneLogin                  func(*cobra.Command, remote.Info) (string, error)
+	cloneGit                    func(context.Context, string, string, io.Writer, io.Writer) error
+	ghEnsure                    func(context.Context) (string, error)
+}
+
+func newApplication() *application {
+	app := &application{}
+	app.cloneSelectAccount = app.selectCloneAccount
+	app.cloneRun = app.cloneWithAccount
+	app.cloneDestinationFor = app.cloneDestination
+	app.cloneLogin = app.runLoginForClone
+	app.cloneGit = app.runGitClone
+	app.ghEnsure = app.ensureGH
+	return app
+}
+
 var (
 	// version 由构建脚本通过 ldflags 注入，开发环境默认显示 dev。
 	version = "dev"
-
-	deps Dependencies
-
-	flagConfigDir    string
-	flagClientID     string
-	flagNoBrowser    bool
-	flagGlobal       bool
-	flagUpdateRemote bool
 
 	commandConfigDir  = utils.ConfigDir
 	commandExpandHome = utils.ExpandHome
@@ -57,32 +75,32 @@ func ExecuteArgs(args []string) error {
 
 // ExecuteContextArgs executes the CLI with the given context and command-line arguments.
 func ExecuteContextArgs(ctx context.Context, args []string) error {
-	root := NewRootCommand()
+	return newApplication().execute(ctx, args)
+}
+
+func (app *application) execute(ctx context.Context, args []string) error {
+	root := app.rootCommand()
 	root.SetContext(ctx)
 
-	if len(args) == 0 {
-		return root.Execute()
-	}
-
-	args = extractLeadingRootFlags(args)
+	args = app.extractLeadingRootFlags(args)
 
 	if isKnownRootCommand(root, args) {
 		root.SetArgs(args)
 		return root.Execute()
 	}
 
-	if err := setupDeps(root); err != nil {
+	if err := app.setupDeps(root); err != nil {
 		return err
 	}
 
 	cmdName, _ := findFirstNonFlag(args)
 	if isKnownGHCommand(cmdName) {
-		ghCmd := newGHCmd()
+		ghCmd := app.newGHCmd()
 		ghCmd.SetContext(ctx)
 		return ghCmd.RunE(ghCmd, args)
 	}
 
-	gitCmd := newGitCmd()
+	gitCmd := app.newGitCmd()
 	gitCmd.SetContext(ctx)
 	return gitCmd.RunE(gitCmd, args)
 }
@@ -102,32 +120,32 @@ func isKnownGHCommand(name string) bool {
 	}
 }
 
-func extractLeadingRootFlags(args []string) []string {
+func (app *application) extractLeadingRootFlags(args []string) []string {
 	_, firstCmdIdx := findFirstNonFlag(args)
 	if firstCmdIdx == -1 {
 		firstCmdIdx = len(args)
 	}
 
-	var remaining []string
+	remaining := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if i < firstCmdIdx {
 			if arg == "--config-dir" && i+1 < firstCmdIdx {
-				flagConfigDir = args[i+1]
+				app.flagConfigDir = args[i+1]
 				i++
 				continue
 			} else if strings.HasPrefix(arg, "--config-dir=") {
-				flagConfigDir = strings.TrimPrefix(arg, "--config-dir=")
+				app.flagConfigDir = strings.TrimPrefix(arg, "--config-dir=")
 				continue
 			} else if arg == "--client-id" && i+1 < firstCmdIdx {
-				flagClientID = args[i+1]
+				app.flagClientID = args[i+1]
 				i++
 				continue
 			} else if strings.HasPrefix(arg, "--client-id=") {
-				flagClientID = strings.TrimPrefix(arg, "--client-id=")
+				app.flagClientID = strings.TrimPrefix(arg, "--client-id=")
 				continue
 			} else if arg == "--no-browser" {
-				flagNoBrowser = true
+				app.flagNoBrowser = true
 				continue
 			}
 		}
@@ -169,48 +187,53 @@ func findFirstNonFlag(args []string) (string, int) {
 
 // NewRootCommand builds the CLI command tree.
 func NewRootCommand() *cobra.Command {
+	return newApplication().rootCommand()
+}
+
+func (app *application) rootCommand() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "gha",
-		Short:         "Manage multiple GitHub accounts with OAuth and git identity sync",
-		SilenceUsage:  true,
-		SilenceErrors: true,
+		Use:              "gha",
+		TraverseChildren: true,
+		Short:            "Manage multiple GitHub accounts with OAuth and git identity sync",
+		SilenceUsage:     true,
+		SilenceErrors:    true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			return setupDeps(cmd)
+			return app.setupDeps(cmd)
 		},
 	}
 
-	root.PersistentFlags().StringVar(&flagConfigDir, "config-dir", "", "config directory (default: ~/.config/gha)")
-	root.PersistentFlags().StringVar(&flagClientID, "client-id", "", "GitHub OAuth App client ID (or GH_GHA_CLIENT_ID)")
-	root.PersistentFlags().BoolVar(&flagNoBrowser, "no-browser", false, "do not open the OAuth verification page automatically")
+	root.PersistentFlags().StringVar(&app.flagConfigDir, "config-dir", "", "config directory (default: ~/.config/gha)")
+	root.PersistentFlags().StringVar(&app.flagClientID, "client-id", "", "GitHub OAuth App client ID (or GH_GHA_CLIENT_ID)")
+	root.PersistentFlags().BoolVar(&app.flagNoBrowser, "no-browser", false, "do not open the OAuth verification page automatically")
 
-	root.AddCommand(newInitCmd())
-	root.AddCommand(newAddCmd())
-	root.AddCommand(newListCmd())
-	root.AddCommand(newUseCmd())
-	root.AddCommand(newCurrentCmd())
-	root.AddCommand(newStatusCmd())
-	root.AddCommand(newDoctorCmd())
-	root.AddCommand(newSyncCmd())
-	root.AddCommand(newRemoveCmd())
-	root.AddCommand(newLoginCmd())
-	root.AddCommand(newLogoutCmd())
-	root.AddCommand(newEditCmd())
-	root.AddCommand(newRemoteCmd())
-	root.AddCommand(newAutoCmd())
-	root.AddCommand(newCloneCmd())
-	root.AddCommand(newGitCmd())
-	root.AddCommand(newGHCmd())
-	root.AddCommand(newTokenCmd())
-	root.AddCommand(newOpenCmd())
-	root.AddCommand(newCredentialHelperCmd())
+	root.AddCommand(app.newInitCmd())
+	root.AddCommand(app.newAddCmd())
+	root.AddCommand(app.newListCmd())
+	root.AddCommand(app.newUseCmd())
+	root.AddCommand(app.newCurrentCmd())
+	root.AddCommand(app.newStatusCmd())
+	root.AddCommand(app.newDoctorCmd())
+	root.AddCommand(app.newSyncCmd())
+	root.AddCommand(app.newRemoveCmd())
+	root.AddCommand(app.newLoginCmd())
+	root.AddCommand(app.newLogoutCmd())
+	root.AddCommand(app.newEditCmd())
+	root.AddCommand(app.newRemoteCmd())
+	root.AddCommand(app.newAutoCmd())
+	root.AddCommand(app.newCloneCmd())
+	root.AddCommand(app.newGitCmd())
+	root.AddCommand(app.newGHCmd())
+	root.AddCommand(app.newTokenCmd())
+	root.AddCommand(app.newOpenCmd())
+	root.AddCommand(app.newCredentialHelperCmd())
 	root.AddCommand(newCompletionCmd())
 	root.AddCommand(newVersionCmd())
 
 	return root
 }
 
-func setupDeps(cmd *cobra.Command) error {
-	dir := flagConfigDir
+func (app *application) setupDeps(cmd *cobra.Command) error {
+	dir := app.flagConfigDir
 	var err error
 	if dir == "" {
 		dir, err = commandConfigDir()
@@ -231,7 +254,7 @@ func setupDeps(cmd *cobra.Command) error {
 
 	store := config.NewStore(dir)
 	store.Warning = cmd.ErrOrStderr()
-	clientID := strings.TrimSpace(flagClientID)
+	clientID := strings.TrimSpace(app.flagClientID)
 	if clientID == "" {
 		clientID = github.ClientIDFromEnv()
 	}
@@ -242,11 +265,11 @@ func setupDeps(cmd *cobra.Command) error {
 	}
 
 	oauthClient := github.NewOAuthClient(store, cmd.OutOrStdout(), clientID)
-	if flagNoBrowser {
+	if app.flagNoBrowser {
 		oauthClient.OpenBrowser = nil
 	}
 
-	deps = Dependencies{
+	app.deps = Dependencies{
 		Store:  store,
 		Git:    git.NewNativeClient(cwd),
 		GitHub: oauthClient,
@@ -257,8 +280,8 @@ func setupDeps(cmd *cobra.Command) error {
 	return nil
 }
 
-func requireInitialized() error {
-	accountsPath := utils.AccountsPath(deps.Store.Dir)
+func (app *application) requireInitialized() error {
+	accountsPath := utils.AccountsPath(app.deps.Store.Dir)
 	if _, err := commandStat(accountsPath); err != nil {
 		return fmt.Errorf("config not initialized; run %s first", terminal.Bold("gha init"))
 	}
@@ -272,13 +295,13 @@ func commandContext(cmd *cobra.Command) context.Context {
 	return context.Background()
 }
 
-func ensureOAuthClientID(reader *bufio.Reader) error {
-	client, ok := deps.GitHub.(github.ClientIDClient)
+func (app *application) ensureOAuthClientID(reader *bufio.Reader) error {
+	client, ok := app.deps.GitHub.(github.ClientIDClient)
 	if !ok || strings.TrimSpace(client.ConfiguredClientID()) != "" {
 		return nil
 	}
 
-	fmt.Fprint(deps.Stdout, "GitHub OAuth Client ID: ")
+	fmt.Fprint(app.deps.Stdout, "GitHub OAuth Client ID: ")
 	line, err := reader.ReadString('\n')
 	if err != nil && len(line) == 0 {
 		return err
@@ -289,7 +312,7 @@ func ensureOAuthClientID(reader *bufio.Reader) error {
 	}
 	client.SetClientID(clientID)
 
-	if err := deps.Store.UpdateConfig(func(cfg *config.ConfigFile) error {
+	if err := app.deps.Store.UpdateConfig(func(cfg *config.ConfigFile) error {
 		cfg.OAuthClientID = clientID
 		return nil
 	}); err != nil {

@@ -22,7 +22,7 @@ func runSystemGit(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 	return delegatedExitError(command.Run())
 }
 
-func newGitCmd() *cobra.Command {
+func (app *application) newGitCmd() *cobra.Command {
 	var flagAccount string
 
 	cmd := &cobra.Command{
@@ -33,7 +33,7 @@ func newGitCmd() *cobra.Command {
 		SilenceErrors:      true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
-				return gitExec(commandContext(cmd), deps.Stdin, deps.Stdout, deps.Stderr)
+				return gitExec(commandContext(cmd), app.deps.Stdin, app.deps.Stdout, app.deps.Stderr)
 			}
 			if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 				return cmd.Help()
@@ -45,18 +45,18 @@ func newGitCmd() *cobra.Command {
 			}
 
 			if len(gitArgs) == 0 {
-				return runGitWithAccount(cmd, accountAlias, nil)
+				return app.runGitWithAccount(cmd, accountAlias, nil)
 			}
 
 			if gitArgs[0] == "clone" {
-				return runGitCloneWrapper(cmd, accountAlias, gitArgs[1:])
+				return app.runGitCloneWrapper(cmd, accountAlias, gitArgs[1:])
 			}
 
 			if targetCmd := findGHASubcommand(cmd, gitArgs[0]); targetCmd != nil {
-				return runGHASubcommand(cmd, targetCmd, gitArgs[1:])
+				return app.runGHASubcommand(cmd, targetCmd, gitArgs[1:])
 			}
 
-			return runGitWithAccount(cmd, accountAlias, gitArgs)
+			return app.runGitWithAccount(cmd, accountAlias, gitArgs)
 		},
 	}
 
@@ -89,16 +89,16 @@ func extractAccountFlag(args []string) (string, []string, error) {
 	return strings.TrimSpace(accountAlias), nil, nil
 }
 
-func runGitCloneWrapper(cmd *cobra.Command, accountAlias string, cloneArgs []string) error {
+func (app *application) runGitCloneWrapper(cmd *cobra.Command, accountAlias string, cloneArgs []string) error {
 	if len(cloneArgs) > 0 && (cloneArgs[0] == "--help" || cloneArgs[0] == "-h") {
-		return newCloneCmd().Help()
+		return app.newCloneCmd().Help()
 	}
 
-	cloneCmd := newCloneCmd()
+	cloneCmd := app.newCloneCmd()
 	cloneCmd.SetContext(commandContext(cmd))
-	cloneCmd.SetIn(deps.Stdin)
-	cloneCmd.SetOut(deps.Stdout)
-	cloneCmd.SetErr(deps.Stderr)
+	cloneCmd.SetIn(app.deps.Stdin)
+	cloneCmd.SetOut(app.deps.Stdout)
+	cloneCmd.SetErr(app.deps.Stderr)
 	// Clone is a gha command, so use its parser for interspersed -a/--account
 	// and -d/--dir flags, including values and the -- separator.
 	if err := cloneCmd.ParseFlags(cloneArgs); err != nil {
@@ -120,17 +120,17 @@ func runGitCloneWrapper(cmd *cobra.Command, accountAlias string, cloneArgs []str
 	return cloneCmd.RunE(cloneCmd, finalArgs)
 }
 
-func runGitWithAccount(cmd *cobra.Command, accountAlias string, gitArgs []string) error {
+func (app *application) runGitWithAccount(cmd *cobra.Command, accountAlias string, gitArgs []string) error {
 	ctx := commandContext(cmd)
 	if accountAlias == "" {
-		return gitExec(ctx, deps.Stdin, deps.Stdout, deps.Stderr, gitArgs...)
+		return gitExec(ctx, app.deps.Stdin, app.deps.Stdout, app.deps.Stderr, gitArgs...)
 	}
 
-	if err := requireInitialized(); err != nil {
+	if err := app.requireInitialized(); err != nil {
 		return err
 	}
 
-	acc, err := deps.Store.GetAccount(accountAlias)
+	acc, err := app.deps.Store.GetAccount(accountAlias)
 	if err != nil {
 		return err
 	}
@@ -139,11 +139,11 @@ func runGitWithAccount(cmd *cobra.Command, accountAlias string, gitArgs []string
 		"-c", "user.name=" + acc.GitName,
 		"-c", "user.email=" + acc.Email,
 	}
-	helper := credentialHelperCommand(deps.Store, acc)
+	helper := credentialHelperCommand(app.deps.Store, acc)
 	extraArgs = append(extraArgs, "-c", "credential.helper=", "-c", "credential.helper="+helper)
 
 	argsToRun := append(extraArgs, gitArgs...)
-	return gitExec(ctx, deps.Stdin, deps.Stdout, deps.Stderr, argsToRun...)
+	return gitExec(ctx, app.deps.Stdin, app.deps.Stdout, app.deps.Stderr, argsToRun...)
 }
 
 func findGHASubcommand(cmd *cobra.Command, name string) *cobra.Command {
@@ -165,11 +165,11 @@ func findGHASubcommand(cmd *cobra.Command, name string) *cobra.Command {
 	return nil
 }
 
-func runGHASubcommand(parent *cobra.Command, target *cobra.Command, args []string) error {
+func (app *application) runGHASubcommand(parent *cobra.Command, target *cobra.Command, args []string) error {
 	target.SetContext(commandContext(parent))
-	target.SetIn(deps.Stdin)
-	target.SetOut(deps.Stdout)
-	target.SetErr(deps.Stderr)
+	target.SetIn(app.deps.Stdin)
+	target.SetOut(app.deps.Stdout)
+	target.SetErr(app.deps.Stderr)
 	if err := target.ParseFlags(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
 			return target.Help()

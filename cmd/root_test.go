@@ -27,8 +27,8 @@ func TestExecuteAndExecuteArgs(t *testing.T) {
 	commandConfigDir = func() (string, error) {
 		return store.Dir, nil
 	}
-	flagConfigDir = store.Dir
-	defer func() { flagConfigDir = "" }()
+	app.flagConfigDir = store.Dir
+	defer func() { app.flagConfigDir = "" }()
 	oldGitExec := gitExec
 	defer func() { gitExec = oldGitExec }()
 
@@ -66,7 +66,7 @@ func TestExecuteAndExecuteArgs(t *testing.T) {
 		executedGitArgs = args
 		return nil
 	}
-	flagConfigDir = store.Dir
+	app.flagConfigDir = store.Dir
 	if err := ExecuteArgs([]string{"diff", "--stat"}); err != nil {
 		t.Fatal(err)
 	}
@@ -83,18 +83,18 @@ func TestExecuteAndExecuteArgs(t *testing.T) {
 		t.Fatalf("expected git push with account, got: %v", executedGitArgs)
 	}
 
-	// 7. setupDeps failure in ExecuteContextArgs
+	// 7. app.setupDeps failure in ExecuteContextArgs
 	commandConfigDir = func() (string, error) {
 		return "", errors.New("cannot determine config dir")
 	}
-	flagConfigDir = ""
+	app.flagConfigDir = ""
 	if err := ExecuteArgs([]string{"push"}); err == nil || !strings.Contains(err.Error(), "cannot determine config dir") {
 		t.Fatalf("expected config dir error, got: %v", err)
 	}
 }
 
 func TestFindFirstNonFlagAndIsKnownRootCommand(t *testing.T) {
-	root := NewRootCommand()
+	root := app.rootCommand()
 
 	// Flags with values
 	args := []string{"--client-id", "123", "-a", "alice", "status"}
@@ -132,30 +132,30 @@ func TestFindFirstNonFlagAndIsKnownRootCommand(t *testing.T) {
 }
 
 func TestExtractLeadingRootFlags(t *testing.T) {
-	flagConfigDir = ""
-	flagClientID = ""
-	flagNoBrowser = false
+	app.flagConfigDir = ""
+	app.flagClientID = ""
+	app.flagNoBrowser = false
 
 	args := []string{"--config-dir", "/custom/dir", "--client-id", "my-client", "--no-browser", "status"}
-	rem := extractLeadingRootFlags(args)
+	rem := app.extractLeadingRootFlags(args)
 	if len(rem) != 1 || rem[0] != "status" {
 		t.Fatalf("expected [status], got: %v", rem)
 	}
-	if flagConfigDir != "/custom/dir" || flagClientID != "my-client" || !flagNoBrowser {
-		t.Fatalf("unexpected flag values: dir=%s id=%s noBrowser=%v", flagConfigDir, flagClientID, flagNoBrowser)
+	if app.flagConfigDir != "/custom/dir" || app.flagClientID != "my-client" || !app.flagNoBrowser {
+		t.Fatalf("unexpected flag values: dir=%s id=%s noBrowser=%v", app.flagConfigDir, app.flagClientID, app.flagNoBrowser)
 	}
 
 	// Using = syntax and only flags
-	flagConfigDir = ""
-	flagClientID = ""
-	flagNoBrowser = false
+	app.flagConfigDir = ""
+	app.flagClientID = ""
+	app.flagNoBrowser = false
 	args = []string{"--config-dir=/eq/dir", "--client-id=eq-id", "--no-browser"}
-	rem = extractLeadingRootFlags(args)
+	rem = app.extractLeadingRootFlags(args)
 	if len(rem) != 0 {
 		t.Fatalf("expected empty rem, got: %v", rem)
 	}
-	if flagConfigDir != "/eq/dir" || flagClientID != "eq-id" || !flagNoBrowser {
-		t.Fatalf("unexpected flag values: dir=%s id=%s noBrowser=%v", flagConfigDir, flagClientID, flagNoBrowser)
+	if app.flagConfigDir != "/eq/dir" || app.flagClientID != "eq-id" || !app.flagNoBrowser {
+		t.Fatalf("unexpected flag values: dir=%s id=%s noBrowser=%v", app.flagConfigDir, app.flagClientID, app.flagNoBrowser)
 	}
 }
 
@@ -191,7 +191,7 @@ func TestIsKnownGHCommandAndExecution(t *testing.T) {
 		t.Fatal("expected false for git/unknown commands")
 	}
 
-	flagConfigDir = store.Dir
+	app.flagConfigDir = store.Dir
 	if err := ExecuteArgs([]string{"pr", "list"}); err != nil {
 		t.Fatal(err)
 	}

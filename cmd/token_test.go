@@ -16,16 +16,16 @@ func TestTokenCmdErrorsAndOutputs(t *testing.T) {
 	oldCopy := clipboardCopy
 	defer func() { clipboardCopy = oldCopy }()
 
-	tokenCmd := newTokenCmd()
+	tokenCmd := app.newTokenCmd()
 
 	// 1. Not initialized error
 	emptyStore := config.NewStore(t.TempDir())
-	oldStore := deps.Store
-	deps.Store = emptyStore
+	oldStore := app.deps.Store
+	app.deps.Store = emptyStore
 	if err := tokenCmd.RunE(tokenCmd, nil); err == nil || !strings.Contains(err.Error(), "config not initialized") {
 		t.Fatalf("expected uninitialized error, got: %v", err)
 	}
-	deps.Store = oldStore
+	app.deps.Store = oldStore
 
 	// 2. Account not found with explicit alias
 	if err := tokenCmd.RunE(tokenCmd, []string{"nonexistent"}); err == nil || !strings.Contains(err.Error(), "account \"nonexistent\" not found") {
@@ -42,7 +42,7 @@ func TestTokenCmdErrorsAndOutputs(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := tokenCmd.RunE(tokenCmd, nil); err == nil || !strings.Contains(err.Error(), "no active account found") {
+	if err := tokenCmd.RunE(tokenCmd, nil); ExitCode(err) != 3 || !strings.Contains(err.Error(), "no active account found") {
 		t.Fatalf("expected no active account error, got: %v", err)
 	}
 
@@ -90,7 +90,7 @@ func TestTokenCmdErrorsAndOutputs(t *testing.T) {
 		return nil
 	}
 	out.Reset()
-	copyCmd := newTokenCmd()
+	copyCmd := app.newTokenCmd()
 	copyCmd.Flags().Set("copy", "true")
 	if err := copyCmd.RunE(copyCmd, []string{"alice"}); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestTokenCmdErrorsAndOutputs(t *testing.T) {
 
 	// 9. Token check & scopes
 	out.Reset()
-	checkCmd := newTokenCmd()
+	checkCmd := app.newTokenCmd()
 	checkCmd.Flags().Set("check", "true")
 	if err := checkCmd.RunE(checkCmd, []string{"alice"}); err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestTokenCmdStoreFailures(t *testing.T) {
 	accountsPath := utils.AccountsPath(store.Dir)
 	_ = os.WriteFile(accountsPath, []byte("invalid: [\n"), 0o600)
 
-	tokenCmd := newTokenCmd()
+	tokenCmd := app.newTokenCmd()
 	if err := tokenCmd.RunE(tokenCmd, []string{"alice"}); err == nil {
 		t.Fatal("expected LoadAccounts error")
 	}

@@ -33,7 +33,24 @@ gha -a work push origin main
 
 Arguments after the delegated command belong to Git or `gh`. For example, `gha pr list -a work` passes `-a work` to `gh pr list`; it can filter by assignee. Likewise, `gha git commit -a` passes `-a` to Git. The managed clone commands accept `-a` after the repository argument, as in `gha clone owner/repo -a work`.
 
-Use `gha use <alias>` only when the task calls for a persistent account switch. It updates the configured Git identity and HTTPS credential binding, then changes the active OAuth account. The default scope is usually repository-local. `--global` changes global Git identity, while `--update-remote` rewrites the origin owner. Inspect `gha current` after a reported switch warning before dependent work.
+## Switching profiles and reading state
+
+gha v0.18.0 adds `--dry-run`, `--git-only`, `use -` and JSON output for the four inspection commands below. On older installations, inspect `gha use --help` and use the plain text inspection commands above.
+
+| Intent | Command |
+| --- | --- |
+| Preview the Git scope, author, HTTPS binding and optional origin rewrite | `gha use work --dry-run --update-remote` |
+| Switch the active OAuth login and apply the Git profile | `gha use work` |
+| Apply a Git profile while keeping the active OAuth login | `gha use work --git-only` |
+| Return to the previous OAuth profile in this config directory | `gha use -` |
+| Inspect local profiles and the current repository offline | `gha list --json` and `gha current --json` |
+| Verify the active login with GitHub and diagnose the environment | `gha status --json` and `gha doctor --json` |
+
+Use `gha use` for a requested persistent switch. Its default Git scope is usually repository-local. `--global` targets the global Git configuration. Both `--update-remote` and `update_remote: true` request a separate origin rewrite, including in Git-only mode. Preview with the same flags as the intended switch. A failed Git write triggers an attempt to restore the OAuth selection and history. Check `gha current` and `gha remote` after any switch warning.
+
+When aliases share a login and host, check `gha current --json` for `aliases` and the resolved `alias`. `gha sync` prefers a matching profile in the selected Git scope, then a directory binding. Resolve ambiguity with an explicit alias. Use `gha git status` for the working tree.
+
+Read JSON from stdout and check the exit code even when a report is present. Managed commands use 1 for general errors, 2 for ambiguous profiles and 3 for missing OAuth credentials. An unhealthy `doctor` report returns 1. Delegated Git and GitHub CLI commands preserve their own exit codes.
 
 `gha auto` may prompt for login or account details. Use it only when an interactive choice is appropriate. For unattended work, resolve the intended account first and pass it explicitly.
 

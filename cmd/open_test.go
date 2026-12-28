@@ -21,16 +21,16 @@ func TestOpenCmdWithAlias(t *testing.T) {
 
 	// 1. Uninitialized error
 	uninitStore := config.NewStore(t.TempDir())
-	oldStore := deps.Store
-	deps.Store = uninitStore
-	cmd := newOpenCmd()
+	oldStore := app.deps.Store
+	app.deps.Store = uninitStore
+	cmd := app.newOpenCmd()
 	if err := cmd.RunE(cmd, []string{"alice"}); err == nil || !strings.Contains(err.Error(), "config not initialized") {
 		t.Fatalf("expected uninitialized error, got: %v", err)
 	}
-	deps.Store = oldStore
+	app.deps.Store = oldStore
 
 	// 2. Account not found
-	cmd = newOpenCmd()
+	cmd = app.newOpenCmd()
 	if err := cmd.RunE(cmd, []string{"missing"}); err == nil || !strings.Contains(err.Error(), "account \"missing\" not found") {
 		t.Fatalf("expected missing account error, got: %v", err)
 	}
@@ -67,16 +67,16 @@ func TestOpenCmdWithAlias(t *testing.T) {
 		t.Fatalf("expected https://github.corp.com/enterprise_user, got %s", openedURL)
 	}
 
-	// 5. flagNoBrowser skips openBrowser
+	// 5. app.flagNoBrowser skips openBrowser
 	openedURL = ""
-	flagNoBrowser = true
+	app.flagNoBrowser = true
 	if err := cmd.RunE(cmd, []string{"ghe"}); err != nil {
 		t.Fatal(err)
 	}
 	if openedURL != "" {
-		t.Fatal("openBrowser was called despite flagNoBrowser")
+		t.Fatal("openBrowser was called despite app.flagNoBrowser")
 	}
-	flagNoBrowser = false
+	app.flagNoBrowser = false
 
 	// 6. openBrowser error prints warning but returns nil
 	openBrowser = func(url string) error {
@@ -102,7 +102,7 @@ func TestOpenCmdRepoAndActiveAccount(t *testing.T) {
 		return nil
 	}
 
-	cmd := newOpenCmd()
+	cmd := app.newOpenCmd()
 
 	// 1. Inside repo with origin remote
 	g.isRepo = true
@@ -214,7 +214,7 @@ func TestOpenCmdRepoAndActiveAccount(t *testing.T) {
 
 	// 7. Shorthand repository owner/repo and flags
 	openedURL = ""
-	cmd = newOpenCmd()
+	cmd = app.newOpenCmd()
 	if err := cmd.RunE(cmd, []string{"cli/cli"}); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestOpenCmdRepoAndActiveAccount(t *testing.T) {
 	}
 
 	openedURL = ""
-	cmd = newOpenCmd()
+	cmd = app.newOpenCmd()
 	cmd.Flags().Set("issues", "true")
 	if err := cmd.RunE(cmd, []string{"cli/cli"}); err != nil {
 		t.Fatal(err)

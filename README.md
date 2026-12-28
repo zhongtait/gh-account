@@ -190,6 +190,26 @@ The longest matching prefix wins, and matching is case-insensitive on Windows.
 
 Rewriting remote URLs (`gha use --update-remote` or `update_remote: true`) requires Git 2.46+. It clears the earlier URL list after all includes, then writes the selected URL, so inherited URLs do not remain as extra push targets. Explicit `remote.<name>.pushurl` settings are preserved. Older Git versions are rejected before the remote config is written.
 
+### Switching and scripting
+
+Use `gha use <alias>` to switch a logged-in account. For a manual profile, `gha use <alias> --git-only` updates the Git author and HTTPS binding while keeping the OAuth login. Git author and helper settings are saved together. If that write fails, gha attempts to restore the previous OAuth selection and history. Optional remote rewriting is a separate step and reports failures as warnings.
+
+```bash
+gha use work --dry-run --update-remote
+gha use work
+gha use -
+gha list --json
+gha current --json
+gha status --json
+gha doctor --json
+```
+
+`--dry-run` previews the selected scope, identity, binding and any requested origin rewrite. `gha use -` toggles between the two most recent OAuth profiles in this configuration directory. Previews and `--git-only` do not change the history.
+
+When multiple profiles share a login and host, `gha current` lists matching aliases. `gha sync` prefers the profile bound in the selected Git scope, then a matching directory binding. Resolve remaining ambiguity with `gha use <alias>` or `gha clone <repo> -a <alias>`.
+
+JSON output goes to stdout. `list` and `current` report local credential availability. `status` and `doctor` verify the login with GitHub. A failed diagnostic still produces a JSON report. Exit codes are 0 for success, 1 for general errors, 2 for ambiguous profiles and 3 for missing OAuth credentials. Delegated Git and gh commands retain their own exit codes.
+
 ## Command Reference
 
 | Command | Description |
@@ -197,13 +217,13 @@ Rewriting remote URLs (`gha use --update-remote` or `update_remote: true`) requi
 | `gha init` | Initialize configuration directories and default files |
 | `gha add` | Add a new account manually |
 | `gha list` | List configured accounts and their OAuth status |
-| `gha use [alias]` | Switch active account and sync Git identity (interactive menu if omitted; alias `switch`) |
+| `gha use [alias\|-]` | Switch active account and sync Git identity (interactive menu if omitted; alias `switch`) |
 | `gha current` | Show active account, Git identity, and remote info (alias `whoami`) |
 | `gha status` | Inspect active account login status against GitHub servers |
 | `gha git <command...>` / `gha <git-cmd>` | Transparent Git command proxy (`gha push`, `gha commit -m ...`, supports `-a`/`--account`) |
 | `gha git clone <repo>` | Git-compatible clone, equivalent to `gha clone` |
 | `gha token [alias]` | Display, copy (`-c`), or inspect (`--check`/`--scopes`) access token validity & permissions |
-| `gha gh <command...>` | GitHub CLI integration: auto-injects `GH_TOKEN` and `GH_HOST` for the account |
+| `gha gh <command...>` | Sets `GH_HOST` and the host-specific token for GitHub CLI (`GH_TOKEN` for github.com and `*.ghe.com`, `GH_ENTERPRISE_TOKEN` for Enterprise Server) |
 | `gha pr` / `gha issue` / `gha run` / `gha api` | Transparent GitHub CLI command shortcuts |
 | `gha open [alias]` | Open repository or account in browser (supports `--pr`, `--issues`, `--actions`, alias `browse`) |
 | `gha doctor` | Diagnose Git, configuration, and OAuth authentication health |

@@ -15,42 +15,42 @@ func TestSetupDependenciesInjectedErrors(t *testing.T) {
 	t.Cleanup(func() {
 		commandConfigDir, commandExpandHome, commandGetwd, commandStat = originalConfig, originalExpand, originalGetwd, originalStat
 	})
-	cmd := NewRootCommand()
-	flagConfigDir = ""
+	cmd := app.rootCommand()
+	app.flagConfigDir = ""
 	commandConfigDir = func() (string, error) { return "", errors.New("config") }
-	if err := setupDeps(cmd); err == nil {
+	if err := app.setupDeps(cmd); err == nil {
 		t.Fatal("config dir error ignored")
 	}
 	commandConfigDir = originalConfig
-	flagConfigDir = "~/config"
+	app.flagConfigDir = "~/config"
 	commandExpandHome = func(string) (string, error) { return "", errors.New("expand") }
-	if err := setupDeps(cmd); err == nil {
+	if err := app.setupDeps(cmd); err == nil {
 		t.Fatal("expand error ignored")
 	}
 	commandExpandHome = originalExpand
-	flagConfigDir = t.TempDir()
+	app.flagConfigDir = t.TempDir()
 	commandGetwd = func() (string, error) { return "", errors.New("cwd") }
-	if err := setupDeps(cmd); err == nil {
+	if err := app.setupDeps(cmd); err == nil {
 		t.Fatal("cwd error ignored")
 	}
 	commandGetwd = originalGetwd
 
 	store, _, _, _ := commandSetup(t)
 	commandStat = func(string) (os.FileInfo, error) { return nil, os.ErrPermission }
-	if err := requireInitialized(); err == nil {
+	if err := app.requireInitialized(); err == nil {
 		t.Fatal("stat error ignored")
 	}
 	commandStat = originalStat
 
 	// Missing dependencies cause completion to initialize itself; an empty
 	// config then reports the list error directive.
-	deps = Dependencies{}
-	flagConfigDir = t.TempDir()
-	_, directive := completeAccountAliases(NewRootCommand(), nil, "")
+	app.deps = Dependencies{}
+	app.flagConfigDir = t.TempDir()
+	_, directive := app.completeAccountAliases(app.rootCommand(), nil, "")
 	if directive == 0 {
 		t.Fatal("completion did not report missing accounts")
 	}
-	deps = Dependencies{Store: store}
+	app.deps = Dependencies{Store: store}
 }
 
 func TestEnsureOAuthClientIDPersistenceFailure(t *testing.T) {
@@ -59,11 +59,11 @@ func TestEnsureOAuthClientIDPersistenceFailure(t *testing.T) {
 	if err := os.WriteFile(utils.ConfigPath(store.Dir), []byte("invalid: ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureOAuthClientID(bufio.NewReader(strings.NewReader("client\n"))); err == nil || !strings.Contains(err.Error(), "save GitHub OAuth") {
+	if err := app.ensureOAuthClientID(bufio.NewReader(strings.NewReader("client\n"))); err == nil || !strings.Contains(err.Error(), "save GitHub OAuth") {
 		t.Fatal(err)
 	}
-	deps.GitHub = loginOnlyGitHub{}
-	if err := ensureOAuthClientID(bufio.NewReader(strings.NewReader(""))); err != nil {
+	app.deps.GitHub = loginOnlyGitHub{}
+	if err := app.ensureOAuthClientID(bufio.NewReader(strings.NewReader(""))); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -97,35 +97,35 @@ func TestEditInjectedFileErrorsAndEditorSearch(t *testing.T) {
 	t.Setenv("EDITOR", "true")
 
 	editMkdirTemp = func(string, string) (string, error) { return "", errors.New("mkdir") }
-	if err := newEditCmd().RunE(newEditCmd(), []string{"alice"}); err == nil {
+	if err := app.newEditCmd().RunE(app.newEditCmd(), []string{"alice"}); err == nil {
 		t.Fatal("mkdir error ignored")
 	}
 	editMkdirTemp = originalMkdir
 	editMarshal = func(any) ([]byte, error) { return nil, errors.New("marshal") }
-	if err := newEditCmd().RunE(newEditCmd(), []string{"alice"}); err == nil {
+	if err := app.newEditCmd().RunE(app.newEditCmd(), []string{"alice"}); err == nil {
 		t.Fatal("marshal error ignored")
 	}
 	editMarshal = originalMarshal
 	editWriteFile = func(string, []byte, os.FileMode) error { return errors.New("write") }
-	if err := newEditCmd().RunE(newEditCmd(), []string{"alice"}); err == nil {
+	if err := app.newEditCmd().RunE(app.newEditCmd(), []string{"alice"}); err == nil {
 		t.Fatal("write error ignored")
 	}
 	editWriteFile = originalWrite
 	editFile = func(string, string) error { return nil }
 	editReadFile = func(string) ([]byte, error) { return nil, errors.New("read") }
-	if err := newEditCmd().RunE(newEditCmd(), []string{"alice"}); err == nil {
+	if err := app.newEditCmd().RunE(app.newEditCmd(), []string{"alice"}); err == nil {
 		t.Fatal("read error ignored")
 	}
 	editReadFile = originalRead
 	editUnmarshal = func([]byte, any) error { return errors.New("unmarshal") }
-	if err := newEditCmd().RunE(newEditCmd(), []string{"alice"}); err == nil {
+	if err := app.newEditCmd().RunE(app.newEditCmd(), []string{"alice"}); err == nil {
 		t.Fatal("unmarshal error ignored")
 	}
 	editUnmarshal = originalUnmarshal
 
 	// Full-file editing validates the file after the editor exits.
 	editFile = func(_ string, path string) error { return os.WriteFile(path, []byte("accounts: ["), 0o600) }
-	all := newEditCmd()
+	all := app.newEditCmd()
 	_ = all.Flags().Set("all", "true")
 	if err := all.RunE(all, nil); err == nil || !strings.Contains(err.Error(), "invalid after edit") {
 		t.Fatal(err)

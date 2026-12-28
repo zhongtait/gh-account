@@ -25,13 +25,13 @@ func newCompletionCmd() *cobra.Command {
 	}
 }
 
-func completeAccountAliases(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if deps.Store == nil {
-		if err := setupDeps(cmd); err != nil {
+func (app *application) completeAccountAliases(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if app.deps.Store == nil {
+		if err := app.setupDeps(cmd); err != nil {
 			return nil, cobra.ShellCompDirectiveError
 		}
 	}
-	aliases, err := deps.Store.ListAliases()
+	aliases, err := app.deps.Store.ListAliases()
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveError
 	}

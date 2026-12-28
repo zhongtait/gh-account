@@ -11,7 +11,7 @@ import (
 	"github.com/zhongtait/gh-account/internal/utils"
 )
 
-func newLogoutCmd() *cobra.Command {
+func (app *application) newLogoutCmd() *cobra.Command {
 	var hostname string
 	var all bool
 
@@ -23,7 +23,7 @@ func newLogoutCmd() *cobra.Command {
 			"only the active credential for --hostname. Use --all to remove every\n" +
 			"stored credential for --hostname.",
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeAccountAliases,
+		ValidArgsFunction: app.completeAccountAliases,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
 			hostname = utils.NormalizeHostname(hostname)
@@ -32,7 +32,7 @@ func newLogoutCmd() *cobra.Command {
 				if len(args) == 1 {
 					return errors.New("--all cannot be combined with an account alias")
 				}
-				client, ok := deps.GitHub.(github.LogoutAllClient)
+				client, ok := app.deps.GitHub.(github.LogoutAllClient)
 				if !ok {
 					return errors.New("logging out all accounts is not supported by this GitHub client")
 				}
@@ -40,7 +40,7 @@ func newLogoutCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("failed to logout: %w", err)
 				}
-				terminal.Success(deps.Stdout, "Removed %d local OAuth credential(s) for %s", removed, hostname)
+				terminal.Success(app.deps.Stdout, "Removed %d local OAuth credential(s) for %s", removed, hostname)
 				return nil
 			}
 
@@ -48,10 +48,10 @@ func newLogoutCmd() *cobra.Command {
 			alias := ""
 			if len(args) == 1 {
 				alias = strings.TrimSpace(args[0])
-				if err := requireInitialized(); err != nil {
+				if err := app.requireInitialized(); err != nil {
 					return err
 				}
-				account, err := deps.Store.GetAccount(alias)
+				account, err := app.deps.Store.GetAccount(alias)
 				if err != nil {
 					return err
 				}
@@ -61,7 +61,7 @@ func newLogoutCmd() *cobra.Command {
 				}
 			}
 
-			if err := deps.GitHub.Logout(ctx, loginName, hostname); err != nil {
+			if err := app.deps.GitHub.Logout(ctx, loginName, hostname); err != nil {
 				if loginName != "" {
 					return fmt.Errorf("failed to logout %s: %w", loginName, err)
 				}
@@ -69,9 +69,9 @@ func newLogoutCmd() *cobra.Command {
 			}
 
 			if alias != "" {
-				terminal.Success(deps.Stdout, "Removed local OAuth credential for %s (%s)", alias, loginName)
+				terminal.Success(app.deps.Stdout, "Removed local OAuth credential for %s (%s)", alias, loginName)
 			} else {
-				terminal.Success(deps.Stdout, "Removed local active OAuth credential for %s", hostname)
+				terminal.Success(app.deps.Stdout, "Removed local active OAuth credential for %s", hostname)
 			}
 			return nil
 		},

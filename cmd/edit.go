@@ -28,16 +28,16 @@ var (
 	}
 )
 
-func newEditCmd() *cobra.Command {
+func (app *application) newEditCmd() *cobra.Command {
 	var editAll bool
 
 	cmd := &cobra.Command{
 		Use:               "edit [alias]",
 		Short:             "Edit an account profile or the full accounts file in $EDITOR",
 		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: completeAccountAliases,
+		ValidArgsFunction: app.completeAccountAliases,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireInitialized(); err != nil {
+			if err := app.requireInitialized(); err != nil {
 				return err
 			}
 
@@ -47,19 +47,19 @@ func newEditCmd() *cobra.Command {
 			}
 
 			if editAll || len(args) == 0 {
-				path := utils.AccountsPath(deps.Store.Dir)
+				path := utils.AccountsPath(app.deps.Store.Dir)
 				if err := editFile(editor, path); err != nil {
 					return err
 				}
-				if _, err := deps.Store.LoadAccounts(); err != nil {
+				if _, err := app.deps.Store.LoadAccounts(); err != nil {
 					return fmt.Errorf("accounts.yaml is invalid after edit: %w", err)
 				}
-				terminal.Success(deps.Stdout, "Updated %s", path)
+				terminal.Success(app.deps.Stdout, "Updated %s", path)
 				return nil
 			}
 
 			alias := strings.TrimSpace(args[0])
-			account, err := deps.Store.GetAccount(alias)
+			account, err := app.deps.Store.GetAccount(alias)
 			if err != nil {
 				return err
 			}
@@ -98,11 +98,11 @@ func newEditCmd() *cobra.Command {
 				next.Protocol = "https"
 			}
 
-			if err := editSaveAccount(deps.Store, alias, next); err != nil {
+			if err := editSaveAccount(app.deps.Store, alias, next); err != nil {
 				return err
 			}
-			terminal.Success(deps.Stdout, "Updated account %s", terminal.Bold(alias))
-			terminal.Info(deps.Stdout, "login=%s git_name=%s email=%s protocol=%s", next.Login, next.GitName, next.Email, next.Protocol)
+			terminal.Success(app.deps.Stdout, "Updated account %s", terminal.Bold(alias))
+			terminal.Info(app.deps.Stdout, "login=%s git_name=%s email=%s protocol=%s", next.Login, next.GitName, next.Email, next.Protocol)
 			return nil
 		},
 	}

@@ -23,10 +23,10 @@ func saveLogoutCredentials(t *testing.T, store *config.Store, active string) {
 
 func TestLogoutWithoutAliasRemovesOnlyActiveCredential(t *testing.T) {
 	store, _, _, out := commandSetup(t)
-	deps.GitHub = github.NewOAuthClient(store, out, "id")
+	app.deps.GitHub = github.NewOAuthClient(store, out, "id")
 	saveLogoutCredentials(t, store, "github.com|two")
 
-	if err := runCommand(t, newLogoutCmd()); err != nil {
+	if err := runCommand(t, app.newLogoutCmd()); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := store.LoadAuth()
@@ -46,10 +46,10 @@ func TestLogoutWithoutAliasRemovesOnlyActiveCredential(t *testing.T) {
 
 func TestLogoutAllRemovesEveryCredentialForHost(t *testing.T) {
 	store, _, _, out := commandSetup(t)
-	deps.GitHub = github.NewOAuthClient(store, out, "id")
+	app.deps.GitHub = github.NewOAuthClient(store, out, "id")
 	saveLogoutCredentials(t, store, "github.com|two")
 
-	if err := runCommand(t, newLogoutCmd(), "--all", "--hostname", "HTTPS://GitHub.com/"); err != nil {
+	if err := runCommand(t, app.newLogoutCmd(), "--all", "--hostname", "HTTPS://GitHub.com/"); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := store.LoadAuth()
@@ -65,38 +65,38 @@ func TestLogoutAllRemovesEveryCredentialForHost(t *testing.T) {
 	if !strings.Contains(out.String(), "Removed 2 local OAuth credential(s) for github.com") {
 		t.Fatalf("output = %q", out.String())
 	}
-	if err := runCommand(t, newLogoutCmd(), "--all"); err == nil {
+	if err := runCommand(t, app.newLogoutCmd(), "--all"); err == nil {
 		t.Fatal("--all succeeded without credentials")
 	}
 }
 
 func TestLogoutAllRejectsAliasAndUnsupportedClient(t *testing.T) {
 	commandSetup(t)
-	if err := runCommand(t, newLogoutCmd(), "--all", "alice"); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+	if err := runCommand(t, app.newLogoutCmd(), "--all", "alice"); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
 		t.Fatalf("--all with alias: %v", err)
 	}
-	if err := runCommand(t, newLogoutCmd(), "--all"); err == nil || !strings.Contains(err.Error(), "not supported") {
+	if err := runCommand(t, app.newLogoutCmd(), "--all"); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Fatalf("--all with unsupported client: %v", err)
 	}
 }
 
 func TestLogoutExplicitHostnameOverridesAccountHost(t *testing.T) {
 	store, _, _, out := commandSetup(t)
-	deps.GitHub = github.NewOAuthClient(store, out, "id")
+	app.deps.GitHub = github.NewOAuthClient(store, out, "id")
 	saveLogoutCredentials(t, store, "")
 	if err := store.UpsertAccount("three", config.Account{Login: "three", Hostname: "ghe.example", GitName: "Three", Email: "three@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	// An explicit --hostname wins over the account's host. github.com has no
 	// credential for "three", so the command fails and removes nothing.
-	if err := runCommand(t, newLogoutCmd(), "--hostname", "github.com", "three"); err == nil {
+	if err := runCommand(t, app.newLogoutCmd(), "--hostname", "github.com", "three"); err == nil {
 		t.Fatal("explicit hostname was ignored")
 	}
 	if _, found, err := store.GetCredential("ghe.example", "three"); err != nil || !found {
 		t.Fatalf("credential on the account host was removed: found=%v err=%v", found, err)
 	}
 	// Without --hostname, the account's host is used.
-	if err := runCommand(t, newLogoutCmd(), "three"); err != nil {
+	if err := runCommand(t, app.newLogoutCmd(), "three"); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := store.GetCredential("ghe.example", "three"); err != nil || found {

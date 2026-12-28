@@ -24,17 +24,17 @@ func TestCredentialHelperReturnsSelectedCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldDeps := deps
-	defer func() { deps = oldDeps }()
+	oldDeps := app.deps
+	defer func() { app.deps = oldDeps }()
 	var output bytes.Buffer
-	deps = Dependencies{
+	app.deps = Dependencies{
 		Store:  store,
 		Stdin:  strings.NewReader("protocol=https\nhost=github.com\npath=owner/private.git\n\n"),
 		Stdout: &output,
 		Stderr: io.Discard,
 	}
 
-	cmd := newCredentialHelperCmd()
+	cmd := app.newCredentialHelperCmd()
 	cmd.SetOut(&output)
 	if err := cmd.Flags().Set("account-key", "github.com|personal-user"); err != nil {
 		t.Fatal(err)
@@ -53,17 +53,17 @@ func TestCredentialHelperIgnoresOtherHostsAndOperations(t *testing.T) {
 	if err := store.EnsureInitialized(); err != nil {
 		t.Fatal(err)
 	}
-	oldDeps := deps
-	defer func() { deps = oldDeps }()
+	oldDeps := app.deps
+	defer func() { app.deps = oldDeps }()
 	var output bytes.Buffer
-	deps = Dependencies{
+	app.deps = Dependencies{
 		Store:  store,
 		Stdin:  strings.NewReader("protocol=https\nhost=github.com\n\n"),
 		Stdout: &output,
 		Stderr: io.Discard,
 	}
 
-	cmd := newCredentialHelperCmd()
+	cmd := app.newCredentialHelperCmd()
 	cmd.SetOut(&output)
 	if err := cmd.Flags().Set("account-key", "github.example.com|work-user"); err != nil {
 		t.Fatal(err)

@@ -278,21 +278,27 @@ func (s *Store) loadAuth() (AuthFile, error) {
 
 // GetCredential returns the stored OAuth credential for a GitHub identity.
 func (s *Store) GetCredential(hostname, login string) (Credential, bool, error) {
-	hostname = normalizeHostname(hostname)
-	login = strings.TrimSpace(login)
-	if login == "" {
+	if strings.TrimSpace(login) == "" {
 		return Credential{}, false, nil
 	}
 	auth, err := s.LoadAuth()
 	if err != nil {
 		return Credential{}, false, err
 	}
+	credential, found := auth.LookupCredential(hostname, login)
+	return credential, found, nil
+}
+
+// LookupCredential reads an identity from a previously loaded snapshot.
+func (auth AuthFile) LookupCredential(hostname, login string) (Credential, bool) {
+	hostname = normalizeHostname(hostname)
+	login = strings.TrimSpace(login)
 	for _, credential := range auth.Credentials {
 		if strings.EqualFold(normalizeHostname(credential.Hostname), hostname) && strings.EqualFold(strings.TrimSpace(credential.Login), login) {
-			return credential, strings.TrimSpace(credential.AccessToken) != "", nil
+			return credential, strings.TrimSpace(credential.AccessToken) != ""
 		}
 	}
-	return Credential{}, false, nil
+	return Credential{}, false
 }
 
 // SaveAuth writes OAuth credentials with owner-only permissions.
@@ -318,12 +324,44 @@ func (s *Store) UpdateAuth(update func(*AuthFile) error) error {
 	})
 }
 
+// SwitchActive serializes switches with other auth writers. apply must not
+// call back into the store. Restore the previous selection if Git fails.
+func (s *Store) SwitchActive(alias string, selectKey func(AuthFile) (string, error), apply func() error) error {
+	return s.withWriteLock(func() error {
+		auth, err := s.loadAuth()
+		if err != nil {
+			return fmt.Errorf("load auth: %w", err)
+		}
+		s.warnUndecryptable(auth)
+		key, err := selectKey(auth)
+		if err != nil {
+			return err
+		}
+		previous := auth
+		auth.Activate(key, alias)
+		if auth.Active == previous.Active && auth.ActiveAlias == previous.ActiveAlias {
+			return apply()
+		}
+		if err := s.saveAuth(auth); err != nil {
+			return fmt.Errorf("save auth: %w", err)
+		}
+		if err := apply(); err != nil {
+			if rollbackErr := s.saveAuth(previous); rollbackErr != nil {
+				return errors.Join(err, fmt.Errorf("restore active GitHub account: %w", rollbackErr))
+			}
+			return err
+		}
+		return nil
+	})
+}
+
 func (s *Store) saveAuth(file AuthFile) error {
 
 	if file.Credentials == nil {
 		file.Credentials = map[string]Credential{}
 	}
-	toSave := AuthFile{Active: file.Active, Credentials: map[string]Credential{}}
+	toSave := file
+	toSave.Credentials = make(map[string]Credential, len(file.Credentials))
 	undecryptable := make(map[string]bool, len(file.UndecryptableKeys))
 	for _, key := range file.UndecryptableKeys {
 		undecryptable[key] = true

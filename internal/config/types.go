@@ -46,14 +46,40 @@ type Credential struct {
 
 // AuthFile is the local OAuth credential store.
 type AuthFile struct {
-	Active      string                `yaml:"active"`
-	Credentials map[string]Credential `yaml:"credentials"`
+	ActiveAlias   string                `yaml:"active_alias,omitempty"`
+	Previous      string                `yaml:"previous,omitempty"`
+	PreviousAlias string                `yaml:"previous_alias,omitempty"`
+	Active        string                `yaml:"active"`
+	Credentials   map[string]Credential `yaml:"credentials"`
 	// UndecryptableKeys lists credentials whose encrypted token could not be
 	// decrypted during LoadAuth (for example after the auth key was rotated).
 	// The encrypted bytes stay in Credentials so saves round-trip them
 	// unchanged instead of silently deleting the entry. This field is not
 	// serialized.
 	UndecryptableKeys []string `yaml:"-"`
+}
+
+// Activate remembers only the last distinct profile. A login without an alias
+// for the same credential should retain the existing profile selection.
+func (a *AuthFile) Activate(key, alias string) {
+	if key == a.Active && (alias == "" || alias == a.ActiveAlias) {
+		return
+	}
+	if a.Active != "" && (key != a.Active || a.ActiveAlias != "") {
+		a.Previous, a.PreviousAlias = a.Active, a.ActiveAlias
+	}
+	a.Active, a.ActiveAlias = key, alias
+}
+
+// RemoveCredential also invalidates any selection referencing this key.
+func (a *AuthFile) RemoveCredential(key string) {
+	delete(a.Credentials, key)
+	if a.Active == key {
+		a.Active, a.ActiveAlias = "", ""
+	}
+	if a.Previous == key {
+		a.Previous, a.PreviousAlias = "", ""
+	}
 }
 
 // DefaultAccounts returns an empty accounts document.

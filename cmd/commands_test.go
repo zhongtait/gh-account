@@ -166,17 +166,17 @@ func commandSetup(t *testing.T) (*config.Store, *commandGit, *commandGitHub, *by
 	out := new(bytes.Buffer)
 	g := &commandGit{isRepo: true, top: "/repo", branch: "main", remote: "https://github.com/alice/repo.git"}
 	gh := &commandGitHub{login: "alice", host: "github.com", hasCredential: true, clientID: "client"}
-	deps = Dependencies{Store: store, Git: g, GitHub: gh, Stdout: out, Stderr: out, Stdin: strings.NewReader("")}
-	flagGlobal, flagUpdateRemote, flagNoBrowser, flagClientID, flagConfigDir = false, false, false, "", ""
+	app.deps = Dependencies{Store: store, Git: g, GitHub: gh, Stdout: out, Stderr: out, Stdin: strings.NewReader("")}
+	app.flagNoBrowser, app.flagClientID, app.flagConfigDir = false, "", ""
 	return store, g, gh, out
 }
 
 func runCommand(t *testing.T, c *cobra.Command, args ...string) error {
 	t.Helper()
 	c.SetArgs(args)
-	c.SetIn(deps.Stdin)
-	c.SetOut(deps.Stdout)
-	c.SetErr(deps.Stderr)
+	c.SetIn(app.deps.Stdin)
+	c.SetOut(app.deps.Stdout)
+	c.SetErr(app.deps.Stderr)
 	if err := c.ParseFlags(args); err != nil {
 		return err
 	}
@@ -185,40 +185,40 @@ func runCommand(t *testing.T, c *cobra.Command, args ...string) error {
 
 func TestCommandLifecycle(t *testing.T) {
 	store, gitClient, gh, out := commandSetup(t)
-	if err := runCommand(t, newInitCmd()); err != nil {
+	if err := runCommand(t, app.newInitCmd()); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newListCmd()); err != nil {
+	if err := runCommand(t, app.newListCmd()); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.UpsertAccount("alice", config.Account{Login: "alice", Hostname: "github.com", GitName: "Alice", Email: "alice@example.com", Protocol: "https"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newListCmd()); err != nil {
+	if err := runCommand(t, app.newListCmd()); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newUseCmd(), "alice"); err != nil {
+	if err := runCommand(t, app.newUseCmd(), "alice"); err != nil {
 		t.Fatal(err)
 	}
 	if gitClient.identity.Name != "Alice" || !strings.Contains(gitClient.remote, "alice") {
 		t.Fatalf("use did not sync: %+v", gitClient)
 	}
-	if err := runCommand(t, newCurrentCmd()); err != nil {
+	if err := runCommand(t, app.newCurrentCmd()); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newRemoteCmd()); err != nil {
+	if err := runCommand(t, app.newRemoteCmd()); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newSyncCmd()); err != nil {
+	if err := runCommand(t, app.newSyncCmd()); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newDoctorCmd()); err != nil {
+	if err := runCommand(t, app.newDoctorCmd()); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newLogoutCmd(), "alice"); err != nil {
+	if err := runCommand(t, app.newLogoutCmd(), "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t, newRemoveCmd(), "alice"); err != nil {
+	if err := runCommand(t, app.newRemoveCmd(), "alice"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Current") {
@@ -229,23 +229,23 @@ func TestCommandLifecycle(t *testing.T) {
 
 func TestCommandAddLoginAutoAndErrors(t *testing.T) {
 	store, _, gh, out := commandSetup(t)
-	deps.Stdin = strings.NewReader("alice\nalice\nAlice\nalice@example.com\nssh\n")
-	if err := runCommand(t, newAddCmd(), "--manual"); err != nil {
+	app.deps.Stdin = strings.NewReader("alice\nalice\nAlice\nalice@example.com\nssh\n")
+	if err := runCommand(t, app.newAddCmd(), "--manual"); err != nil {
 		t.Fatal(err)
 	}
 	account, err := store.GetAccount("alice")
 	if err != nil || account.Protocol != "ssh" {
 		t.Fatalf("account=%+v err=%v", account, err)
 	}
-	deps.Stdin = strings.NewReader("Bob\nbob@example.com\n")
-	if err := runCommand(t, newLoginCmd(), "--git-name", "Bob", "--email", "bob@example.com"); err != nil {
+	app.deps.Stdin = strings.NewReader("Bob\nbob@example.com\n")
+	if err := runCommand(t, app.newLoginCmd(), "--git-name", "Bob", "--email", "bob@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.GetAccount("alice"); err != nil {
 		t.Fatal(err)
 	}
 	gh.login = "alice"
-	if err := runCommand(t, newAutoCmd()); err != nil {
+	if err := runCommand(t, app.newAutoCmd()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Saved account") || !strings.Contains(out.String(), "Updated git identity") {
@@ -253,28 +253,28 @@ func TestCommandAddLoginAutoAndErrors(t *testing.T) {
 	}
 
 	gh.oauthErr = errors.New("oauth")
-	if err := runCommand(t, newLoginCmd(), "--git-name", "X", "--email", "x@y"); err == nil {
+	if err := runCommand(t, app.newLoginCmd(), "--git-name", "X", "--email", "x@y"); err == nil {
 		t.Fatal("login error ignored")
 	}
 	gh.oauthErr = nil
 	gh.loginErr = errors.New("identity")
-	if err := runCommand(t, newLoginCmd(), "--git-name", "X", "--email", "x@y"); err == nil {
+	if err := runCommand(t, app.newLoginCmd(), "--git-name", "X", "--email", "x@y"); err == nil {
 		t.Fatal("identity error ignored")
 	}
 	gh.loginErr = nil
-	if err := runCommand(t, newUseCmd(), "missing"); err == nil {
+	if err := runCommand(t, app.newUseCmd(), "missing"); err == nil {
 		t.Fatal("missing use accepted")
 	}
 	// Test fuzzy suggestion
-	if err := runCommand(t, newUseCmd(), "alce"); err == nil || !strings.Contains(err.Error(), "did you mean \"alice\"") {
+	if err := runCommand(t, app.newUseCmd(), "alce"); err == nil || !strings.Contains(err.Error(), "did you mean \"alice\"") {
 		t.Fatalf("expected did you mean suggestion, got: %v", err)
 	}
-	if err := runCommand(t, newRemoveCmd(), "missing"); err == nil {
+	if err := runCommand(t, app.newRemoveCmd(), "missing"); err == nil {
 		t.Fatal("missing remove accepted")
 	}
 
 	// Test login with direct token
-	if err := runCommand(t, newLoginCmd(), "tokenacc", "--token", "ghp_direct_123"); err != nil {
+	if err := runCommand(t, app.newLoginCmd(), "tokenacc", "--token", "ghp_direct_123"); err != nil {
 		t.Fatalf("login with token failed: %v", err)
 	}
 	tokenAcc, err := store.GetAccount("tokenacc")
@@ -285,7 +285,7 @@ func TestCommandAddLoginAutoAndErrors(t *testing.T) {
 	// Test login with auto-detected email and profile
 	gh.profile = github.UserProfile{Login: "auto", Name: "Auto User", Email: "auto@example.com"}
 	gh.login = "auto"
-	if err := runCommand(t, newLoginCmd(), "autoacc"); err != nil {
+	if err := runCommand(t, app.newLoginCmd(), "autoacc"); err != nil {
 		t.Fatalf("login with detected profile failed: %v", err)
 	}
 	autoAcc, err := store.GetAccount("autoacc")
@@ -295,7 +295,7 @@ func TestCommandAddLoginAutoAndErrors(t *testing.T) {
 	gh.profile = github.UserProfile{}
 
 	// Test login with custom scopes
-	if err := runCommand(t, newLoginCmd(), "scopedacc", "-s", "repo,workflow,project", "--email", "scoped@example.com"); err != nil {
+	if err := runCommand(t, app.newLoginCmd(), "scopedacc", "-s", "repo,workflow,project", "--email", "scoped@example.com"); err != nil {
 		t.Fatalf("login with scopes failed: %v", err)
 	}
 	if gh.scopes != "repo,workflow,project" {
@@ -308,21 +308,21 @@ func TestRootHelpersAndCompletion(t *testing.T) {
 	if commandContext(nil) == nil {
 		t.Fatal("nil context")
 	}
-	if err := requireInitialized(); err != nil {
+	if err := app.requireInitialized(); err != nil {
 		t.Fatal(err)
 	}
 	gh.SetClientID("")
-	if err := ensureOAuthClientID(bufio.NewReader(bytes.NewBufferString("\n"))); err == nil {
+	if err := app.ensureOAuthClientID(bufio.NewReader(bytes.NewBufferString("\n"))); err == nil {
 		t.Fatal("empty client id accepted")
 	}
-	deps.GitHub = gh
-	if err := ensureOAuthClientID(bufio.NewReader(bytes.NewBufferString("new-client\n"))); err != nil {
+	app.deps.GitHub = gh
+	if err := app.ensureOAuthClientID(bufio.NewReader(bytes.NewBufferString("new-client\n"))); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Client ID") {
 		t.Fatal(out.String())
 	}
-	_, _ = completeAccountAliases(nil, nil, "")
+	_, _ = app.completeAccountAliases(nil, nil, "")
 	versionCmd := newVersionCmd()
 	var versionOut bytes.Buffer
 	versionCmd.SetOut(&versionOut)
@@ -330,33 +330,31 @@ func TestRootHelpersAndCompletion(t *testing.T) {
 	if !strings.Contains(versionOut.String(), "gha") {
 		t.Fatal(versionOut.String())
 	}
-	root := NewRootCommand()
+	root := app.rootCommand()
 	if root == nil || len(root.Commands()) == 0 {
 		t.Fatal("root command tree empty")
 	}
-	if _, err := resolveScope(config.ConfigFile{DefaultScope: "bad"}); err == nil {
+	if _, err := resolveScope(config.ConfigFile{DefaultScope: "bad"}, false); err == nil {
 		t.Fatal("bad scope accepted")
 	}
-	flagGlobal = true
-	if scope, err := resolveScope(config.ConfigFile{}); err != nil || scope != git.ScopeGlobal {
+	if scope, err := resolveScope(config.ConfigFile{}, true); err != nil || scope != git.ScopeGlobal {
 		t.Fatalf("scope=%v err=%v", scope, err)
 	}
-	flagGlobal = false
-	if err := updateOriginRemote(context.Background(), config.Account{Login: "alice", Protocol: "https"}); err != nil {
+	if err := app.updateOriginRemote(context.Background(), config.Account{Login: "alice", Protocol: "https"}); err != nil {
 		t.Fatal(err)
 	}
 	g.isRepo = false
-	if err := updateOriginRemote(context.Background(), config.Account{}); err == nil {
+	if err := app.updateOriginRemote(context.Background(), config.Account{}); err == nil {
 		t.Fatal("nonrepo accepted")
 	}
 }
 
 func TestPromptAndCloneHelpers(t *testing.T) {
 	_, _, _, _ = commandSetup(t)
-	if got, err := readValue(bufio.NewReader(bytes.NewBufferString(" value\n")), "x", ""); err != nil || got != "value" {
-		t.Fatalf("readValue=%q %v", got, err)
+	if got, err := app.readValue(bufio.NewReader(bytes.NewBufferString(" value\n")), "x", ""); err != nil || got != "value" {
+		t.Fatalf("app.readValue=%q %v", got, err)
 	}
-	if got, err := readValue(bufio.NewReader(bytes.NewBuffer(nil)), "x", ""); err == nil || got != "" {
+	if got, err := app.readValue(bufio.NewReader(bytes.NewBuffer(nil)), "x", ""); err == nil || got != "" {
 		t.Fatalf("EOF=%q %v", got, err)
 	}
 	if got := suggestAlias(" Alice "); got != "alice" {
@@ -365,23 +363,24 @@ func TestPromptAndCloneHelpers(t *testing.T) {
 	if got := suggestAlias(" "); got != "" {
 		t.Fatal(got)
 	}
-	if got := promptWithDefault(bufio.NewReader(strings.NewReader("\n")), "x", "default"); got != "default" {
+	if got := app.promptWithDefault(bufio.NewReader(strings.NewReader("\n")), "x", "default"); got != "default" {
 		t.Fatal(got)
 	}
-	if got := promptWithDefault(bufio.NewReader(strings.NewReader("value\n")), "x", ""); got != "value" {
+	if got := app.promptWithDefault(bufio.NewReader(strings.NewReader("value\n")), "x", ""); got != "value" {
 		t.Fatal(got)
 	}
-	if _, err := cloneDestination("x", remote.Info{}); err == nil {
+	if _, err := app.cloneDestination("x", remote.Info{}); err == nil {
 		t.Fatal("empty destination accepted")
 	}
-	if got, err := cloneDestination("x", remote.Info{Repo: "repo"}); err != nil || !strings.HasSuffix(got, "repo") {
+	if got, err := app.cloneDestination("x", remote.Info{Repo: "repo"}); err != nil || !strings.HasSuffix(got, "repo") {
 		t.Fatalf("destination=%q %v", got, err)
 	}
-	if hasCredential(context.Background(), &commandGitHub{hasCredential: true}, config.Account{}) != true {
-		t.Fatal("hasCredential false")
+	app.deps.GitHub = &commandGitHub{hasCredential: true}
+	if err := app.requireAccountCredential(context.Background(), config.Account{}); err != nil {
+		t.Fatal(err)
 	}
-	deps.GitHub = &commandGitHub{hasCredential: false}
-	if err := requireAccountCredential(context.Background(), config.Account{Login: "a"}); err == nil {
+	app.deps.GitHub = &commandGitHub{hasCredential: false}
+	if err := app.requireAccountCredential(context.Background(), config.Account{Login: "a"}); err == nil {
 		t.Fatal("missing checker accepted")
 	}
 }
@@ -403,18 +402,18 @@ func TestCommandErrorBranchesAndSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Args = oldArgs
-	cmd := NewRootCommand()
-	flagConfigDir = "~/.config/gha"
-	flagClientID, flagNoBrowser = "client", true
-	if err := setupDeps(cmd); err != nil {
+	cmd := app.rootCommand()
+	app.flagConfigDir = "~/.config/gha"
+	app.flagClientID, app.flagNoBrowser = "client", true
+	if err := app.setupDeps(cmd); err != nil {
 		t.Fatal(err)
 	}
 	store, g, gh, out = commandSetup(t)
-	flagConfigDir, flagNoBrowser = "", false
+	app.flagConfigDir, app.flagNoBrowser = "", false
 
 	// Current summary tolerates unavailable GitHub, git and repository details.
 	gh.loginErr, g.getIdentityErr, g.isRepoErr, g.topErr, g.branchErr, g.remoteErr = errors.New("login"), errors.New("identity"), errors.New("repo"), errors.New("top"), errors.New("branch"), errors.New("remote")
-	if err := printCurrentSummary(cmd, "", config.Account{}, git.ScopeLocal); err != nil {
+	if err := app.printCurrentSummary(cmd, "", config.Account{}, git.ScopeLocal); err != nil {
 		t.Fatal(err)
 	}
 	gh.loginErr, g.getIdentityErr, g.isRepoErr, g.topErr, g.branchErr, g.remoteErr = nil, nil, nil, nil, nil, nil
@@ -423,56 +422,56 @@ func TestCommandErrorBranchesAndSetup(t *testing.T) {
 	}
 
 	gh.switchErr = errors.New("switch")
-	if err := runCommand(t, newUseCmd(), "alice"); err != nil {
-		t.Fatal(err)
+	if err := runCommand(t, app.newUseCmd(), "alice"); !errors.Is(err, gh.switchErr) {
+		t.Fatalf("expected switch failure, got %v", err)
 	}
 	gh.switchErr = nil
 	if err := store.SaveConfig(config.ConfigFile{DefaultScope: "local"}); err != nil {
 		t.Fatal(err)
 	}
 	g.isRepo = false
-	if err := runCommand(t, newUseCmd(), "alice"); err == nil {
+	if err := runCommand(t, app.newUseCmd(), "alice"); err == nil {
 		t.Fatal("local use outside repo accepted")
 	}
 	g.isRepo = true
 	g.setHelper = errors.New("helper")
-	if err := runCommand(t, newUseCmd(), "alice"); err == nil {
+	if err := runCommand(t, app.newUseCmd(), "alice"); err == nil {
 		t.Fatal("helper error ignored")
 	}
 	g.setHelper = nil
 	g.setIdentityErr = errors.New("identity")
-	if err := runCommand(t, newUseCmd(), "alice"); err == nil {
+	if err := runCommand(t, app.newUseCmd(), "alice"); err == nil {
 		t.Fatal("identity error ignored")
 	}
 	g.setIdentityErr = nil
 
 	gh.logoutErr = errors.New("logout")
-	if err := runCommand(t, newLogoutCmd()); err == nil {
+	if err := runCommand(t, app.newLogoutCmd()); err == nil {
 		t.Fatal("logout error ignored")
 	}
 	gh.logoutErr = nil
-	if err := runCommand(t, newLogoutCmd(), "missing"); err == nil {
+	if err := runCommand(t, app.newLogoutCmd(), "missing"); err == nil {
 		t.Fatal("missing logout accepted")
 	}
 
 	// Remote command handles malformed and missing origins.
 	g.remote = "not-a-remote"
-	if err := runCommand(t, newRemoteCmd()); err != nil {
+	if err := runCommand(t, app.newRemoteCmd()); err != nil {
 		t.Fatal(err)
 	}
 	g.remote = ""
-	if err := runCommand(t, newRemoteCmd()); err == nil {
+	if err := runCommand(t, app.newRemoteCmd()); err == nil {
 		t.Fatal("missing remote accepted")
 	}
 	g.remote = "https://github.com/alice/repo.git"
 
 	// Credential helper protocol branches.
-	deps.Stdin = strings.NewReader("protocol=ssh\nhost=github.com\n\n")
-	if err := runCommand(t, newCredentialHelperCmd(), "get"); err != nil {
+	app.deps.Stdin = strings.NewReader("protocol=ssh\nhost=github.com\n\n")
+	if err := runCommand(t, app.newCredentialHelperCmd(), "get"); err != nil {
 		t.Fatal(err)
 	}
-	deps.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
-	ch := newCredentialHelperCmd()
+	app.deps.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
+	ch := app.newCredentialHelperCmd()
 	_ = ch.Flags().Set("account-key", "bad")
 	if err := ch.RunE(ch, []string{"get"}); err != nil {
 		t.Fatal(err)
@@ -500,17 +499,17 @@ func TestCommandErrorBranchesAndSetup(t *testing.T) {
 
 func TestAutoAndCloneSelectionBranches(t *testing.T) {
 	store, g, gh, _ := commandSetup(t)
-	if got, err := promptAutoChoice(bufio.NewReader(strings.NewReader("\n"))); err != nil || got != "1" {
+	if got, err := app.promptAutoChoice(bufio.NewReader(strings.NewReader("\n"))); err != nil || got != "1" {
 		t.Fatalf("choice=%q %v", got, err)
 	}
-	if got, err := promptAutoChoice(bufio.NewReader(strings.NewReader("3\n"))); err != nil || got != "3" {
+	if got, err := app.promptAutoChoice(bufio.NewReader(strings.NewReader("3\n"))); err != nil || got != "3" {
 		t.Fatalf("choice=%q %v", got, err)
 	}
-	if _, err := promptAutoChoice(bufio.NewReader(strings.NewReader(""))); err == nil {
+	if _, err := app.promptAutoChoice(bufio.NewReader(strings.NewReader(""))); err == nil {
 		t.Fatal("EOF choice accepted")
 	}
 	info, _ := remote.Parse("https://github.com/owner/repo.git")
-	if _, _, found, err := accountForRemote(info, ""); err != nil || found {
+	if _, _, found, err := app.accountForRemote(info, ""); err != nil || found {
 		t.Fatalf("no match=%v %v", found, err)
 	}
 	if err := store.UpsertAccount("one", config.Account{Login: "owner", Hostname: "github.com", GitName: "O", Email: "o@example.com", Protocol: "https"}); err != nil {
@@ -519,28 +518,28 @@ func TestAutoAndCloneSelectionBranches(t *testing.T) {
 	if err := store.UpsertAccount("two", config.Account{Login: "owner", Hostname: "github.com", GitName: "O", Email: "o@example.com", Protocol: "https"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := accountForRemote(info, ""); err == nil {
+	if _, _, _, err := app.accountForRemote(info, ""); err == nil {
 		t.Fatal("ambiguous remote accepted")
 	}
-	if alias, _, found, err := accountForRemote(info, "one"); err != nil || !found || alias != "one" {
+	if alias, _, found, err := app.accountForRemote(info, "one"); err != nil || !found || alias != "one" {
 		t.Fatalf("preferred=%q %v %v", alias, found, err)
 	}
 	gh.hasCredential = true
-	if _, _, err := selectCloneAccount(context.Background(), newCloneCmd(), info, "missing", true); err == nil {
+	if _, _, err := app.selectCloneAccount(context.Background(), app.newCloneCmd(), info, "missing", true); err == nil {
 		t.Fatal("missing explicit account accepted")
 	}
-	if _, _, err := selectCloneAccount(context.Background(), newCloneCmd(), info, "one", true); err != nil {
+	if _, _, err := app.selectCloneAccount(context.Background(), app.newCloneCmd(), info, "one", true); err != nil {
 		t.Fatal(err)
 	}
 	g.remote = info.Raw
-	cloneOld := cloneGit
-	cloneGit = func(context.Context, string, string, io.Writer, io.Writer) error {
+	cloneOld := app.cloneGit
+	app.cloneGit = func(context.Context, string, string, io.Writer, io.Writer) error {
 		return errors.New("Authentication failed")
 	}
-	if err := cloneWithAccount(context.Background(), info.Raw, info, config.Account{Login: "owner", Hostname: "github.com"}); err == nil {
+	if err := app.cloneWithAccount(context.Background(), info.Raw, info, config.Account{Login: "owner", Hostname: "github.com"}); err == nil {
 		t.Fatal("clone error ignored")
 	}
-	cloneGit = cloneOld
+	app.cloneGit = cloneOld
 	_ = g
 }
 
@@ -563,7 +562,7 @@ func TestEditAndIdentityHelpers(t *testing.T) {
 	if err := openInEditor("definitely-missing-editor", "x"); err == nil {
 		t.Fatal("missing editor accepted")
 	}
-	edit := newEditCmd()
+	edit := app.newEditCmd()
 	if err := edit.RunE(edit, []string{"alice"}); err != nil {
 		t.Fatal(err)
 	}
@@ -573,11 +572,11 @@ func TestEditAndIdentityHelpers(t *testing.T) {
 	if err := edit.RunE(edit, nil); err != nil {
 		t.Fatal(err)
 	}
-	if login, host, err := currentGitHubIdentity(context.Background()); err != nil || login != gh.login || host != gh.host {
+	if login, host, err := app.currentGitHubIdentity(context.Background()); err != nil || login != gh.login || host != gh.host {
 		t.Fatalf("identity=%q %q %v", login, host, err)
 	}
-	deps.GitHub = loginOnlyGitHub{login: "fallback"}
-	if login, host, err := currentGitHubIdentity(context.Background()); err != nil || login != "fallback" || host != "github.com" {
+	app.deps.GitHub = loginOnlyGitHub{login: "fallback"}
+	if login, host, err := app.currentGitHubIdentity(context.Background()); err != nil || login != "fallback" || host != "github.com" {
 		t.Fatal("missing identity client accepted")
 	}
 }
@@ -609,7 +608,7 @@ func TestSplitEditorCommandPreservesQuotedTokens(t *testing.T) {
 
 func TestAddLoginAndAutoInteractiveFlows(t *testing.T) {
 	store, _, gh, _ := commandSetup(t)
-	add := newAddCmd()
+	add := app.newAddCmd()
 	for name, value := range map[string]string{"alias": "web", "git-name": "Web", "email": "web@example.com", "protocol": "ssh"} {
 		if err := add.Flags().Set(name, value); err != nil {
 			t.Fatal(err)
@@ -624,34 +623,34 @@ func TestAddLoginAndAutoInteractiveFlows(t *testing.T) {
 	}
 
 	// Existing aliases inherit stored host/name/email/protocol and report update.
-	login := newLoginCmd()
+	login := app.newLoginCmd()
 	gh.login = "web"
 	if err := login.RunE(login, []string{"web"}); err != nil {
 		t.Fatal(err)
 	}
 
 	info, _ := remote.Parse("https://github.com/web/repo.git")
-	deps.Stdin = strings.NewReader("web@example.com\n")
-	alias, err := runLoginForAuto(newAutoCmd(), info, bufio.NewReader(deps.Stdin))
+	app.deps.Stdin = strings.NewReader("web@example.com\n")
+	alias, err := app.runLoginForAuto(app.newAutoCmd(), info, bufio.NewReader(app.deps.Stdin))
 	if err != nil || alias != "web" {
-		t.Fatalf("runLoginForAuto=%q %v", alias, err)
+		t.Fatalf("app.runLoginForAuto=%q %v", alias, err)
 	}
-	deps.Stdin = strings.NewReader("web@example.com\n")
-	alias, err = runLoginForClone(newCloneCmd(), info)
+	app.deps.Stdin = strings.NewReader("web@example.com\n")
+	alias, err = app.runLoginForClone(app.newCloneCmd(), info)
 	if err != nil || alias != "web" {
-		t.Fatalf("runLoginForClone=%q %v", alias, err)
+		t.Fatalf("app.runLoginForClone=%q %v", alias, err)
 	}
 
 	reader := bufio.NewReader(strings.NewReader("\n\n\nemail@example.com\n\n"))
-	alias, account, err := promptAutoAccount(reader, info, "", config.Account{}, "", "", "", "", "")
+	alias, account, err := app.promptAutoAccount(reader, info, "", config.Account{}, "", "", "", "", "")
 	if err != nil || alias != "web" || account.Login != "web" || account.Protocol != "https" {
 		t.Fatalf("prompt account=%q %+v %v", alias, account, err)
 	}
-	alias, account, err = promptAutoAccount(bufio.NewReader(strings.NewReader("")), info, "existing", config.Account{Login: "web", GitName: "Name", Email: "e@example.com", Protocol: "ssh"}, "flag", "login", "Git", "f@example.com", "ssh")
+	alias, account, err = app.promptAutoAccount(bufio.NewReader(strings.NewReader("")), info, "existing", config.Account{Login: "web", GitName: "Name", Email: "e@example.com", Protocol: "ssh"}, "flag", "login", "Git", "f@example.com", "ssh")
 	if err != nil || alias != "flag" || account.Email != "f@example.com" {
 		t.Fatalf("flag account=%q %+v %v", alias, account, err)
 	}
-	if _, _, err := promptAutoAccount(bufio.NewReader(strings.NewReader("")), remote.Info{}, "", config.Account{}, "", "", "", "", ""); err == nil {
+	if _, _, err := app.promptAutoAccount(bufio.NewReader(strings.NewReader("")), remote.Info{}, "", config.Account{}, "", "", "", "", ""); err == nil {
 		t.Fatal("empty login accepted")
 	}
 }
@@ -663,15 +662,15 @@ func TestCloneCommandEndToEndAndSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
-	originalClone := cloneGit
-	t.Cleanup(func() { cloneGit = originalClone })
-	cloneGit = func(_ context.Context, _ string, _ string, _ io.Writer, _ io.Writer) error {
+	originalClone := app.cloneGit
+	t.Cleanup(func() { app.cloneGit = originalClone })
+	app.cloneGit = func(_ context.Context, _ string, _ string, _ io.Writer, _ io.Writer) error {
 		if err := os.MkdirAll(filepath.Join("repo", ".git"), 0o755); err != nil {
 			return err
 		}
 		return os.WriteFile(filepath.Join("repo", ".git", "config"), nil, 0o644)
 	}
-	clone := newCloneCmd()
+	clone := app.newCloneCmd()
 	if err := clone.RunE(clone, []string{"https://github.com/alice/repo.git", "use", "alice"}); err != nil {
 		t.Fatal(err)
 	}
@@ -690,24 +689,24 @@ func TestCloneCommandEndToEndAndSelection(t *testing.T) {
 
 	info, _ := remote.Parse("https://github.com/org/repo.git")
 	gh.hasCredential = false
-	if _, _, err := selectCloneAccount(context.Background(), clone, info, "alice", true); err == nil {
+	if _, _, err := app.selectCloneAccount(context.Background(), clone, info, "alice", true); err == nil {
 		t.Fatal("logged-out explicit account accepted")
 	}
 	gh.hasCredential = true
-	if _, _, err := selectCloneAccount(context.Background(), clone, info, "alice", true); err != nil {
+	if _, _, err := app.selectCloneAccount(context.Background(), clone, info, "alice", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := requireAccountCredential(context.Background(), account); err != nil {
+	if err := app.requireAccountCredential(context.Background(), account); err != nil {
 		t.Fatal(err)
 	}
 
-	cloneGit = func(context.Context, string, string, io.Writer, io.Writer) error { return errors.New("clone") }
-	if err := cloneWithAccount(context.Background(), "repo", remote.Info{Protocol: "ssh"}, account); err == nil {
+	app.cloneGit = func(context.Context, string, string, io.Writer, io.Writer) error { return errors.New("clone") }
+	if err := app.cloneWithAccount(context.Background(), "repo", remote.Info{Protocol: "ssh"}, account); err == nil {
 		t.Fatal("plain clone error ignored")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := runGitClone(ctx, "https://invalid.example/repo.git", "helper", io.Discard, io.Discard); err == nil {
+	if err := app.runGitClone(ctx, "https://invalid.example/repo.git", "helper", io.Discard, io.Discard); err == nil {
 		t.Fatal("cancelled git clone succeeded")
 	}
 }

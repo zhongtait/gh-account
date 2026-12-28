@@ -18,26 +18,17 @@ import (
 	"github.com/zhongtait/gh-account/internal/terminal"
 )
 
-// cloneGit is a variable to keep the command testable without changing the
-// native Git client, which intentionally does not shell out to git.
-var cloneGit = runGitClone
-
 var (
-	cloneSelectAccount  = selectCloneAccount
-	cloneRun            = cloneWithAccount
-	cloneDestinationFor = cloneDestination
-	cloneLogin          = runLoginForClone
 	cloneAccountByAlias = func(store *config.Store, alias string) (config.Account, error) { return store.GetAccount(alias) }
-	cloneLocalGit       = func(destination string) cloneConfigurator { return git.NewNativeClient(destination) }
-	cloneCustomDest     string
+	cloneLocalGit       = func(destination string) accountConfigurator { return git.NewNativeClient(destination) }
 )
 
-type cloneConfigurator interface {
+type accountConfigurator interface {
 	SetIdentity(context.Context, git.Scope, git.Identity) error
 	SetCredentialHelper(context.Context, git.Scope, string, string) error
 }
 
-func newCloneCmd() *cobra.Command {
+func (app *application) newCloneCmd() *cobra.Command {
 	var flagAccount string
 	var flagDir string
 
@@ -58,12 +49,12 @@ func newCloneCmd() *cobra.Command {
 		},
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 			if len(args) == 2 {
-				return completeAccountAliases(cmd, args, toComplete)
+				return app.completeAccountAliases(cmd, args, toComplete)
 			}
 			return nil, cobra.ShellCompDirectiveDefault
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := requireInitialized(); err != nil {
+			if err := app.requireInitialized(); err != nil {
 				return err
 			}
 
@@ -83,11 +74,11 @@ func newCloneCmd() *cobra.Command {
 				explicit = true
 			}
 			if flagDir != "" {
-				cloneCustomDest = strings.TrimSpace(flagDir)
-				defer func() { cloneCustomDest = "" }()
+				app.cloneCustomDest = strings.TrimSpace(flagDir)
+				defer func() { app.cloneCustomDest = "" }()
 			}
 
-			alias, account, err := cloneSelectAccount(ctx, cmd, info, alias, explicit)
+			alias, account, err := app.cloneSelectAccount(ctx, cmd, info, alias, explicit)
 			if err != nil {
 				return err
 			}
@@ -100,14 +91,14 @@ func newCloneCmd() *cobra.Command {
 				}
 			}
 
-			cloneErr := cloneRun(ctx, repoURL, info, account)
+			cloneErr := app.cloneRun(ctx, repoURL, info, account)
 			if cloneErr != nil && !explicit && isHTTPRemote(info) && isCloneAuthFailure(cloneErr) {
-				terminal.Warn(deps.Stdout, "Account %s cannot access this repository; starting GitHub login", alias)
-				loginAlias, loginErr := cloneLogin(cmd, info)
+				terminal.Warn(app.deps.Stdout, "Account %s cannot access this repository; starting GitHub login", alias)
+				loginAlias, loginErr := app.cloneLogin(cmd, info)
 				if loginErr != nil {
 					return fmt.Errorf("%w; automatic login failed: %v", cloneErr, loginErr)
 				}
-				account, err = cloneAccountByAlias(deps.Store, loginAlias)
+				account, err = cloneAccountByAlias(app.deps.Store, loginAlias)
 				if err != nil {
 					return err
 				}
@@ -118,28 +109,30 @@ func newCloneCmd() *cobra.Command {
 						repoURL = built
 					}
 				}
-				cloneErr = cloneRun(ctx, repoURL, info, account)
+				cloneErr = app.cloneRun(ctx, repoURL, info, account)
 			}
 			if cloneErr != nil {
 				return cloneErr
 			}
 
-			destination, err := cloneDestinationFor(args[0], info)
+			destination, err := app.cloneDestinationFor(args[0], info)
 			if err != nil {
 				return err
 			}
 			localGit := cloneLocalGit(destination)
-			if err := localGit.SetIdentity(ctx, git.ScopeLocal, git.Identity{Name: account.GitName, Email: account.Email}); err != nil {
-				return fmt.Errorf("configure cloned repository identity: %w", err)
+			identity := git.Identity{Name: account.GitName, Email: account.Email}
+			if isHTTPRemote(info) {
+				err = app.setGitAccount(ctx, localGit, git.ScopeLocal, alias, account, identity)
+			} else if native, ok := localGit.(*git.NativeClient); ok {
+				err = native.SetProfileIdentity(git.ScopeLocal, identity, alias)
+			} else {
+				err = localGit.SetIdentity(ctx, git.ScopeLocal, identity)
 			}
-			if strings.EqualFold(info.Protocol, "https") || strings.EqualFold(info.Protocol, "http") {
-				helper := credentialHelperCommand(deps.Store, account)
-				if err := localGit.SetCredentialHelper(ctx, git.ScopeLocal, helper, credentialAccountKey(account)); err != nil {
-					return fmt.Errorf("configure cloned repository credentials: %w", err)
-				}
+			if err != nil {
+				return fmt.Errorf("configure cloned repository: %w", err)
 			}
-			terminal.Success(deps.Stdout, "Cloned %s with account %s", args[0], terminal.Bold(alias))
-			terminal.Info(deps.Stdout, "Local git identity: %s <%s>", account.GitName, account.Email)
+			terminal.Success(app.deps.Stdout, "Cloned %s with account %s", displayRemote(repoURL), terminal.Bold(alias))
+			terminal.Info(app.deps.Stdout, "Local git identity: %s <%s>", account.GitName, account.Email)
 			return nil
 		},
 	}
@@ -149,8 +142,8 @@ func newCloneCmd() *cobra.Command {
 	return cmd
 }
 
-func selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Info, preferredAlias string, explicit bool) (string, config.Account, error) {
-	file, err := deps.Store.LoadAccounts()
+func (app *application) selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Info, preferredAlias string, explicit bool) (string, config.Account, error) {
+	file, err := app.deps.Store.LoadAccounts()
 	if err != nil {
 		return "", config.Account{}, err
 	}
@@ -160,75 +153,85 @@ func selectCloneAccount(ctx context.Context, cmd *cobra.Command, info remote.Inf
 		if !ok {
 			return "", config.Account{}, fmt.Errorf("account %q not found", preferredAlias)
 		}
-		accountRemote := cloneRemoteForAccount(info, account)
-		if !sameGitHubAccount(info.Owner, info.Host, account.Login, account.Hostname) && strings.EqualFold(accountRemote.Protocol, "https") {
-			checker, ok := deps.GitHub.(github.CredentialChecker)
-			if !ok {
-				return "", config.Account{}, errors.New("GitHub credential checking is unavailable")
-			}
-			has, checkErr := checker.HasCredential(ctx, account.Login, account.Hostname)
-			if checkErr != nil {
-				return "", config.Account{}, fmt.Errorf("check account credential: %w", checkErr)
-			}
-			if !has {
-				return "", config.Account{}, fmt.Errorf("account %q is not logged in; run gha login %s", preferredAlias, preferredAlias)
-			}
-		}
-		if isHTTPRemote(accountRemote) {
-			if err := requireAccountCredential(ctx, account); err != nil {
+		if isHTTPRemote(cloneRemoteForAccount(info, account)) {
+			if err := app.requireAccountCredential(ctx, account); err != nil {
 				return "", config.Account{}, fmt.Errorf("account %q cannot clone this repository: %w", preferredAlias, err)
 			}
 		}
 		return preferredAlias, account, nil
 	}
 
-	var candidates []struct {
-		alias   string
-		account config.Account
+	candidates := make(map[string]config.Account)
+	checker, _ := app.deps.GitHub.(github.CredentialChecker)
+	var auth config.AuthFile
+	var keys map[string]struct{}
+	var authErr error
+	if client, ok := app.deps.GitHub.(*github.OAuthClient); ok {
+		auth, authErr = client.Store.LoadAuth()
+		keys = loadedCredentialKeys(auth)
 	}
-	checker, hasChecker := deps.GitHub.(github.CredentialChecker)
-	activeLogin, activeHost, _ := currentGitHubIdentity(ctx)
-	var activeAlias string
-	var activeAccount config.Account
-	for accountAlias, account := range file.Accounts {
+	activeLogin, activeHost := app.activeFromSnapshot(ctx, auth)
+	for alias, account := range file.Accounts {
 		if !sameHost(info.Host, account.Hostname) {
 			continue
 		}
-		if isHTTPRemote(cloneRemoteForAccount(info, account)) && hasChecker && !hasCredential(ctx, checker, account) {
+		if !isHTTPRemote(cloneRemoteForAccount(info, account)) {
+			candidates[alias] = account
 			continue
 		}
-		if strings.EqualFold(info.Owner, account.Login) {
-			return accountAlias, account, nil
+		if authErr != nil {
+			continue
 		}
-		candidates = append(candidates, struct {
-			alias   string
-			account config.Account
-		}{accountAlias, account})
-		if activeAlias == "" && sameGitHubAccount(activeLogin, activeHost, account.Login, account.Hostname) {
-			activeAlias = accountAlias
-			activeAccount = account
+		if keys != nil {
+			if _, found := keys[credentialIdentityKey(account.Login, account.Hostname)]; !found {
+				continue
+			}
+		} else if checker != nil {
+			found, err := checker.HasCredential(ctx, account.Login, account.Hostname)
+			if err != nil {
+				return "", config.Account{}, fmt.Errorf("check account credential for %q: %w", alias, err)
+			}
+			if !found {
+				continue
+			}
 		}
+		candidates[alias] = account
 	}
-	if activeAlias != "" {
-		return activeAlias, activeAccount, nil
+	matches := matchingAliases(candidates, info.Owner, info.Host)
+	// An SSH owner match can be used independently of unrelated HTTPS
+	// credentials. Avoid guessing a fallback account when auth is unreadable.
+	if authErr != nil && len(matches) == 0 && isHTTPRemote(info) {
+		return "", config.Account{}, fmt.Errorf("load auth: %w", authErr)
 	}
-	if len(candidates) == 1 {
-		return candidates[0].alias, candidates[0].account, nil
-	}
-	if len(candidates) > 1 {
-		return "", config.Account{}, fmt.Errorf("multiple accounts match host %s; use: gha clone %s use <account>", info.Host, info.Raw)
+	if len(candidates) > 0 {
+		if len(matches) == 0 {
+			matches = matchingAliases(candidates, activeLogin, activeHost)
+		}
+		if len(matches) == 0 {
+			for alias := range candidates {
+				matches = append(matches, alias)
+			}
+		}
+		alias, err := app.resolveAlias(matches, "")
+		if err != nil {
+			return "", config.Account{}, err
+		}
+		if alias != "" {
+			return alias, candidates[alias], nil
+		}
+		return "", config.Account{}, fmt.Errorf("%w match host %s; specify -a <alias>", ErrAmbiguousAccount, info.Host)
 	}
 
-	loginAlias, loginErr := cloneLogin(cmd, info)
+	loginAlias, loginErr := app.cloneLogin(cmd, info)
 	if loginErr != nil {
 		return "", config.Account{}, loginErr
 	}
-	account, err := deps.Store.GetAccount(loginAlias)
+	account, err := app.deps.Store.GetAccount(loginAlias)
 	if err != nil {
 		return "", config.Account{}, err
 	}
 	if isHTTPRemote(cloneRemoteForAccount(info, account)) {
-		if err := requireAccountCredential(ctx, account); err != nil {
+		if err := app.requireAccountCredential(ctx, account); err != nil {
 			return "", config.Account{}, err
 		}
 	}
@@ -244,12 +247,12 @@ func cloneRemoteForAccount(info remote.Info, account config.Account) remote.Info
 	return info
 }
 
-func runLoginForClone(cmd *cobra.Command, info remote.Info) (string, error) {
-	loginCmd := newLoginCmd()
+func (app *application) runLoginForClone(cmd *cobra.Command, info remote.Info) (string, error) {
+	loginCmd := app.newLoginCmd()
 	loginCmd.SetContext(commandContext(cmd))
-	loginCmd.SetIn(deps.Stdin)
-	loginCmd.SetOut(deps.Stdout)
-	loginCmd.SetErr(deps.Stderr)
+	loginCmd.SetIn(app.deps.Stdin)
+	loginCmd.SetOut(app.deps.Stdout)
+	loginCmd.SetErr(app.deps.Stderr)
 	_ = loginCmd.Flags().Set("hostname", info.Host)
 	if protocol := remote.AccountProtocol(info.Protocol); protocol != "" {
 		_ = loginCmd.Flags().Set("protocol", protocol)
@@ -257,50 +260,36 @@ func runLoginForClone(cmd *cobra.Command, info remote.Info) (string, error) {
 	if err := loginCmd.RunE(loginCmd, nil); err != nil {
 		return "", fmt.Errorf("automatic GitHub login failed: %w", err)
 	}
-	login, hostname, err := currentGitHubIdentity(commandContext(cmd))
+	login, hostname, err := app.currentGitHubIdentity(commandContext(cmd))
 	if err != nil {
 		return "", fmt.Errorf("login succeeded but active account is unavailable: %w", err)
 	}
-	file, err := deps.Store.LoadAccounts()
-	if err != nil {
-		return "", err
-	}
-	for alias, account := range file.Accounts {
-		if sameGitHubAccount(login, hostname, account.Login, account.Hostname) {
-			return alias, nil
-		}
-	}
-	return "", fmt.Errorf("login succeeded for %s, but no account profile was saved", login)
+	return app.savedLoginAlias(login, hostname, suggestAlias(login))
 }
 
-func hasCredential(ctx context.Context, checker github.CredentialChecker, account config.Account) bool {
-	has, err := checker.HasCredential(ctx, account.Login, account.Hostname)
-	return err == nil && has
-}
-
-func requireAccountCredential(ctx context.Context, account config.Account) error {
-	checker, ok := deps.GitHub.(github.CredentialChecker)
+func (app *application) requireAccountCredential(ctx context.Context, account config.Account) error {
+	checker, ok := app.deps.GitHub.(github.CredentialChecker)
 	if !ok {
 		return errors.New("GitHub credential checking is unavailable")
 	}
 	has, err := checker.HasCredential(ctx, account.Login, account.Hostname)
 	if err != nil {
-		return err
+		return fmt.Errorf("check account credential: %w", err)
 	}
 	if !has {
-		return fmt.Errorf("run gha login for account %q first", account.Login)
+		return fmt.Errorf("%w; run gha login for account %q first", github.ErrNoCredential, account.Login)
 	}
 	return nil
 }
 
-func cloneWithAccount(ctx context.Context, repository string, info remote.Info, account config.Account) error {
+func (app *application) cloneWithAccount(ctx context.Context, repository string, info remote.Info, account config.Account) error {
 	var helper string
 	if isHTTPRemote(info) {
-		helper = credentialHelperCommand(deps.Store, account)
+		helper = credentialHelperCommand(app.deps.Store, account)
 	}
 	var cloneStderr bytes.Buffer
-	stderr := io.MultiWriter(deps.Stderr, &cloneStderr)
-	if err := cloneGit(ctx, repository, helper, deps.Stdout, stderr); err != nil {
+	stderr := io.MultiWriter(app.deps.Stderr, &cloneStderr)
+	if err := app.cloneGit(ctx, repository, helper, app.deps.Stdout, stderr); err != nil {
 		message := strings.TrimSpace(cloneStderr.String())
 		if message != "" {
 			return fmt.Errorf("git clone failed: %w: %s", err, message)
@@ -333,15 +322,15 @@ func isCloneAuthFailure(err error) bool {
 	return false
 }
 
-func runGitClone(ctx context.Context, repository, helper string, stdout, stderr io.Writer) error {
+func (app *application) runGitClone(ctx context.Context, repository, helper string, stdout, stderr io.Writer) error {
 	args := []string{}
 	if helper != "" {
 		// Clear inherited helpers before installing gha's selected helper.
 		args = append(args, "-c", "credential.helper=", "-c", "credential.helper="+helper)
 	}
 	args = append(args, "clone", repository)
-	if cloneCustomDest != "" {
-		args = append(args, cloneCustomDest)
+	if app.cloneCustomDest != "" {
+		args = append(args, app.cloneCustomDest)
 	}
 	command := exec.CommandContext(ctx, "git", args...)
 	command.Stdout = stdout
@@ -349,10 +338,10 @@ func runGitClone(ctx context.Context, repository, helper string, stdout, stderr 
 	return command.Run()
 }
 
-func cloneDestination(repository string, info remote.Info) (string, error) {
+func (app *application) cloneDestination(repository string, info remote.Info) (string, error) {
 	destination := info.Repo
-	if cloneCustomDest != "" {
-		destination = cloneCustomDest
+	if app.cloneCustomDest != "" {
+		destination = app.cloneCustomDest
 	}
 	if destination == "" {
 		return "", errors.New("unable to determine clone destination")
